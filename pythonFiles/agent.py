@@ -1,6 +1,14 @@
 import random
 
 try:
+    from .simulation_log import simulation_log
+except ImportError:
+    try:
+        from pythonFiles.simulation_log import simulation_log
+    except ImportError:
+        from simulation_log import simulation_log
+
+try:
     from .config import (
         grid_rows, grid_cols, health_min, health_max, starting_health_min,
         hunger_drain_per_step, hunger_damage_per_step, starting_wealth,
@@ -235,7 +243,7 @@ class Agent:
 
 
         world_obj.agent_grid[self.pos_x][self.pos_y] = self.id
-        print("Agent {} spawned at ({},{}); age: {}; natural death age: {}; "
+        simulation_log(world_obj, "Agent {} spawned at ({},{}); age: {}; natural death age: {}; "
               "intelligence: {}; willpower: {}; personality: {}; gender: {}; "
               "ethnicity: {}; religion: {}".format(
             self.id, self.pos_x, self.pos_y, self.age, self.death_age,
@@ -371,7 +379,7 @@ class Agent:
                 "event": "graduated",
                 "intelligence": self.intelligence,
             })
-            print("Agent {} completed school; intelligence increased by 20 to {}.".format(
+            simulation_log(world_obj, "Agent {} completed school; intelligence increased by 20 to {}.".format(
                 self.id, self.intelligence
             ))
 
@@ -379,7 +387,8 @@ class Agent:
         if self.job is not None or self.school_completed or self.schooling_at is not None:
             return False
         available_jobs = [
-            location for location, holders in world_obj.building_jobs.items()
+            location for location in world_obj.job_buildings_by_region.get(self.region, ())
+            for holders in (world_obj.building_jobs[location],)
             if len(holders) < world_obj.job_capacities[location]
                and self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                and self.applied_buildings.get(location)
@@ -388,7 +397,7 @@ class Agent:
         ]
         school_nearby = any(
             max(abs(location[0] - self.pos_x), abs(location[1] - self.pos_y)) <= 1
-            for location in world_obj.school_occupants
+            for location in world_obj.buildings_of_type(3)
         )
         return school_nearby or not available_jobs
 
@@ -463,7 +472,7 @@ class Agent:
                  "event": "bought", "house_type": house_type,
                  "position": location, "amount": cost, "wealth": self.wealth}
         world_obj.house_events.append(event)
-        print("Agent {} bought a {} for ${:,} (wealth: ${:,}).".format(
+        simulation_log(world_obj, "Agent {} bought a {} for ${:,} (wealth: ${:,}).".format(
             self.id, building_names[house_type], cost, self.wealth
         ))
         return True
@@ -491,7 +500,7 @@ class Agent:
                      "event": "paid", "house_type": house_type,
                      "position": self.house, "amount": cost, "wealth": self.wealth}
             world_obj.house_events.append(event)
-            print("Agent {} paid ${:,} rent for the {} (wealth: ${:,}).".format(
+            simulation_log(world_obj, "Agent {} paid ${:,} rent for the {} (wealth: ${:,}).".format(
                 self.id, cost, building_names[house_type], self.wealth
             ))
         else:
@@ -508,7 +517,7 @@ class Agent:
                      "position": location, "amount": cost, "wealth": self.wealth,
                      "mental_health": self.mental_health}
             world_obj.house_events.append(event)
-            print("Agent {} was evicted from the {}; lost 25 mental health (now {}).".format(
+            simulation_log(world_obj, "Agent {} was evicted from the {}; lost 25 mental health (now {}).".format(
                 self.id, building_names[house_type], self.mental_health
             ))
 
@@ -541,7 +550,7 @@ class Agent:
         world_obj.grocery_events.append(event)
         if self.job == "Type 2 job":
             self.returning_to_job = True
-        print("Agent {} bought food for ${:,} at the grocery store; hunger {}, health {}, mental health {}, wealth ${:,}.".format(
+        simulation_log(world_obj, "Agent {} bought food for ${:,} at the grocery store; hunger {}, health {}, mental health {}, wealth ${:,}.".format(
             self.id, cost, self.hunger, self.health, self.mental_health, self.wealth
         ))
         return True
@@ -573,7 +582,7 @@ class Agent:
             occupants.discard(self.id)
             if world_obj.agent_grid[self.pos_x][self.pos_y] == self.id:
                 world_obj.agent_grid[self.pos_x][self.pos_y] = next(iter(occupants), 0)
-        print("Agent {} completed hospital treatment and recovered from {}.".format(
+        simulation_log(world_obj, "Agent {} completed hospital treatment and recovered from {}.".format(
             self.id, ", ".join(disease_name(disease) for disease in cured_diseases) or "illness"
         ))
         return True
@@ -591,23 +600,23 @@ class Agent:
             return None
 
         if self.hospitalized_at is not None:
-            print("Agent {} is staying in the hospital for treatment.".format(self.id))
+            simulation_log(world_obj, "Agent {} is staying in the hospital for treatment.".format(self.id))
             return None
         higher_job_available = self.has_higher_paying_job(world_obj)
         if (self.job == "Type 2 job" and not self.can_buy_food(world_obj)
                 and not self.diseases
                 and not self.returning_to_job
                 and not higher_job_available):
-            print("Agent {} is staying at their type 2 job.".format(self.id))
+            simulation_log(world_obj, "Agent {} is staying at their type 2 job.".format(self.id))
             return None
         if (self.job == "Type 2 job" and self.returning_to_job
                 and not self.diseases
                 and (self.pos_x, self.pos_y) == self.employed_at):
             self.returning_to_job = False
-            print("Agent {} returned to their type 2 job and is staying there.".format(self.id))
+            simulation_log(world_obj, "Agent {} returned to their type 2 job and is staying there.".format(self.id))
             return None
         if self.schooling_at is not None and not self.diseases:
-            print("Agent {} is attending school ({}/5 turns).".format(
+            simulation_log(world_obj, "Agent {} is attending school ({}/5 turns).".format(
                 self.id, self.school_turns
             ))
             return None
@@ -620,7 +629,8 @@ class Agent:
 
         visible_buildings = self.scan_surroundings(world_obj, rows, cols)
         job_targets = [
-            location for location, job_holders in world_obj.building_jobs.items()
+            location for location in world_obj.job_buildings_by_region.get(self.region, ())
+            for job_holders in (world_obj.building_jobs[location],)
             if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                and self.applied_buildings.get(location)
                != world_obj.job_opening_versions[location]
@@ -634,7 +644,7 @@ class Agent:
         school_target = None
         if self.can_seek_school(world_obj):
             school_target = min(
-                world_obj.school_occupants,
+                world_obj.buildings_of_type(3),
                 key=lambda location: (
                     abs(location[0] - self.pos_x) + abs(location[1] - self.pos_y),
                     location,
@@ -645,7 +655,7 @@ class Agent:
         grocery_target = None
         if self.can_buy_food(world_obj):
             grocery_target = min(
-                world_obj.grocery_stores,
+                world_obj.buildings_of_type(4),
                 key=lambda location: (
                     abs(location[0] - self.pos_x) + abs(location[1] - self.pos_y),
                     location,
@@ -660,7 +670,7 @@ class Agent:
         hospital_target = None
         if self.diseases:
             hospital_target = min(
-                (location for location in world_obj.hospitals
+                (location for location in world_obj.buildings_of_type(5)
                  if world_obj.hospital_has_patient_capacity(location)),
                 key=lambda location: (
                     abs(location[0] - self.pos_x) + abs(location[1] - self.pos_y),
@@ -674,7 +684,9 @@ class Agent:
             house_target = self.house
         elif not self.diseases:
             affordable_houses = [
-                location for location in world_obj.houses
+                location
+                for building_type in (6, 7, 11, 12)
+                for location in world_obj.buildings_of_type(building_type, self.region)
                 if self.in_my_region(world_obj, location)
                    and world_obj.can_accept_resident(location, self)
                    and self.wealth >= world_obj.house_cost(
@@ -726,7 +738,8 @@ class Agent:
                 (self.pos_x, self.pos_y),
             )
             job_targets = [
-                location for location, job_holders in world_obj.building_jobs.items()
+                location for location in world_obj.job_buildings_by_region.get(self.region, ())
+                for job_holders in (world_obj.building_jobs[location],)
                 if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                    and self.applied_buildings.get(location)
                    != world_obj.job_opening_versions[location]
@@ -755,10 +768,6 @@ class Agent:
                 preferred_moves = [(step_x, 0), (0, step_y)]
             else:
                 preferred_moves = [(step_x, step_y)]
-            if (target_x, target_y) in visible_buildings:
-                print("Agent {} spotted a {} at ({}, {}).".format(
-                    self.id, building_names[world_obj.grid[target_x][target_y]], target_x, target_y
-                ))
 
         possible_moves = [(-1, 0), (1, 0), (0, -1), (0, 1)]
         unexplored_moves = []
@@ -848,7 +857,7 @@ class Agent:
         other_agent_id = world_obj.agent_grid[next_x][next_y]
         if (other_agent_id not in (0, self.id)
                 and world_obj.grid[next_x][next_y] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)):
-            print("Agent {} bumped into Agent {} at ({}, {}).".format(
+            simulation_log(world_obj, "Agent {} bumped into Agent {} at ({}, {}).".format(
                 self.id, other_agent_id, next_x, next_y
             ))
             return other_agent_id
@@ -900,8 +909,6 @@ class Agent:
         else:
             world_obj.agent_grid[self.pos_x][self.pos_y] = self.id
 
-        print("Agent {} moved to ({}, {})".format(self.id, self.pos_x, self.pos_y))
-
         building_type = world_obj.grid[self.pos_x][self.pos_y]
         if building_type and old_position != building_location:
             world_obj.building_entries.append({
@@ -910,7 +917,7 @@ class Agent:
                 "building_type": building_type,
                 "position": building_location,
             })
-            print("Agent {} entered the {} at ({}, {}).".format(
+            simulation_log(world_obj, "Agent {} entered the {} at ({}, {}).".format(
                 self.id, building_names[building_type], self.pos_x, self.pos_y
             ))
             if building_type in world_obj.building_jobs:
@@ -943,7 +950,7 @@ class Agent:
             world_obj.hospital_events.append(self.hospital_visit_event)
             if self.job == "Type 2 job":
                 self.returning_to_job = True
-            print("Agent {} entered the hospital with {}; immune repair is accelerated.".format(
+            simulation_log(world_obj, "Agent {} entered the hospital with {}; immune repair is accelerated.".format(
                 self.id, ", ".join(
                     disease_name(disease) for disease in sorted(self.diseases)
                 )
@@ -962,7 +969,7 @@ class Agent:
             "event": "enrolled",
             "position": location,
         })
-        print("Agent {} enrolled in school at ({}, {}).".format(
+        simulation_log(world_obj, "Agent {} enrolled in school at ({}, {}).".format(
             self.id, location[0], location[1]
         ))
         return True
@@ -985,7 +992,7 @@ class Agent:
             expiry = world_obj.turnNo + 100
             if self.vaccination_expiry.get(d_id, 0) < expiry:
                 self.vaccination_expiry[d_id] = expiry
-                print("Agent {} was vaccinated against {} (immunity until turn {}).".format(
+                simulation_log(world_obj, "Agent {} was vaccinated against {} (immunity until turn {}).".format(
                     self.id, disease_name(d_id), expiry
                 ))
 
@@ -996,7 +1003,8 @@ class Agent:
             and self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
             and self.applied_buildings.get(location) != world_obj.job_opening_versions[location]
             and self.in_my_region(world_obj, location)
-            for location, holders in world_obj.building_jobs.items()
+            for location in world_obj.job_buildings_by_region.get(self.region, ())
+            for holders in (world_obj.building_jobs[location],)
         )
 
     def can_apply_for_type(self, building_type, world_obj):
@@ -1023,7 +1031,7 @@ class Agent:
             return False
         self.applied_buildings[building_location] = opening_version
         if len(world_obj.building_jobs[building_location]) >= world_obj.job_capacities[building_location]:
-            print("Agent {} found no open job at this building.".format(self.id))
+            simulation_log(world_obj, "Agent {} found no open job at this building.".format(self.id))
             return False
 
         intelligence_score = max(0, min(100, (self.intelligence - 40) * 100 / 105))
@@ -1067,11 +1075,11 @@ class Agent:
             self.job = job_title
             self.employed_at = building_location
             world_obj.hiring_events.append(event.copy())
-            print("Agent {} successfully got the {} at the {}!".format(
+            simulation_log(world_obj, "Agent {} successfully got the {} at the {}!".format(
                 self.id, job_title, building_names[building_type]
             ))
         else:
-            print("Agent {} was not hired for the {} (score: {}; required: {}); "
+            simulation_log(world_obj, "Agent {} was not hired for the {} (score: {}; required: {}); "
                   "they will look for another eligible building.".format(
                 self.id, job_title, event["score"], minimum_score
             ))

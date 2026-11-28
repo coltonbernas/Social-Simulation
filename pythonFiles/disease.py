@@ -9,8 +9,12 @@ from typing import Optional
 
 try:
     from .config import disease_chance_per_turn
+    from .spatial import nearby_agent_pairs
+    from .simulation_log import simulation_log
 except ImportError:
     from config import disease_chance_per_turn
+    from spatial import nearby_agent_pairs
+    from simulation_log import simulation_log
 
 
 IMMUNE_SYSTEM_LENGTH = 50
@@ -249,12 +253,9 @@ def introduce_disease(agent, disease_id, world_obj):
 def _contact_neighbors(agents):
     neighbors = {agent.id: set() for agent in agents}
     ordered = sorted(agents, key=lambda item: item.id)
-    for index, first in enumerate(ordered):
-        for second in ordered[index + 1:]:
-            if (max(abs(first.pos_x - second.pos_x),
-                    abs(first.pos_y - second.pos_y)) <= 1):
-                neighbors[first.id].add(second.id)
-                neighbors[second.id].add(first.id)
+    for first, second in nearby_agent_pairs(ordered):
+        neighbors[first.id].add(second.id)
+        neighbors[second.id].add(first.id)
     return neighbors
 
 
@@ -312,13 +313,13 @@ def _spread_diseases(agents, world_obj, neighbors):
                         target.pending_diseases.add(disease_id)
                         next_wave.add(target_id)
                         _record_infection(world_obj, target, disease_id, source_id)
-                        print("Agent {} was exposed to {} by Agent {}; illness begins next turn.".format(
+                        simulation_log(world_obj, "Agent {} was exposed to {} by Agent {}; illness begins next turn.".format(
                             target.id, disease.name, source.id
                         ))
             wave = next_wave
 
 
-def _repair_immune_systems(agents, days_elapsed=1.0):
+def _repair_immune_systems(agents, world_obj, days_elapsed=1.0):
     for agent in sorted(agents, key=lambda item: item.id):
         disease_id = next((d for d in DISEASE_ORDER if d in agent.diseases), None)
 
@@ -354,13 +355,13 @@ def _repair_immune_systems(agents, days_elapsed=1.0):
             recovered = [d for d in agent.diseases if is_immune(agent.immune_system, d)]
             for d in recovered:
                 agent.diseases.remove(d)
-                print("Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
+                simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
             
             # Also check pending diseases
             recovered_pending = [d for d in agent.pending_diseases if is_immune(agent.immune_system, d)]
             for d in recovered_pending:
                 agent.pending_diseases.remove(d)
-                print("Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, DISEASES[d].name))
+                simulation_log(world_obj, "Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, DISEASES[d].name))
 
             if not agent.diseases and not agent.pending_diseases:
                 break
@@ -395,10 +396,10 @@ def _repair_immune_systems(agents, days_elapsed=1.0):
             if is_immune(agent.immune_system, disease_id):
                 if disease_id in agent.diseases:
                     agent.diseases.remove(disease_id)
-                    print("Agent {} recovered from {}.".format(agent.id, disease.name))
+                    simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, disease.name))
                 elif disease_id in agent.pending_diseases:
                     agent.pending_diseases.remove(disease_id)
-                    print("Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, disease.name))
+                    simulation_log(world_obj, "Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, disease.name))
         
         info["repair_progress"] = repair_budget
 
@@ -406,7 +407,7 @@ def _repair_immune_systems(agents, days_elapsed=1.0):
         recovered = [d for d in agent.diseases if is_immune(agent.immune_system, d)]
         for d in recovered:
             agent.diseases.remove(d)
-            print("Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
+            simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
         recovered_pending = [d for d in agent.pending_diseases if is_immune(agent.immune_system, d)]
         for d in recovered_pending:
             agent.pending_diseases.remove(d)
@@ -420,7 +421,7 @@ def process_disease_turn(agents, world_obj):
     _spread_diseases(ordered, world_obj, neighbors)
     _introduce_community_cases(ordered, world_obj)
     days_elapsed = getattr(world_obj, "time_step_days", 1.0) if world_obj is not None else 1.0
-    _repair_immune_systems(ordered, days_elapsed)
+    _repair_immune_systems(ordered, world_obj, days_elapsed)
 
 
 def disease_health_damage(agent, world_obj=None):

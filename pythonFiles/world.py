@@ -3,6 +3,14 @@ import random
 import math
 from pathlib import Path
 
+try:
+    from .simulation_log import simulation_log
+except ImportError:
+    try:
+        from pythonFiles.simulation_log import simulation_log
+    except ImportError:
+        from simulation_log import simulation_log
+
 # Shared path to the default config
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "default.json"
 
@@ -135,6 +143,7 @@ class World:
 
         self.build_regions(config.get("Regions", {}) if isinstance(config, dict) else {})
         self.place_buildings(requested_counts)
+        self._build_building_indexes()
         self.turnNo = 0
         self.time_step_days = 365.25
         self.duration_days = None
@@ -209,7 +218,7 @@ class World:
             "reason": reason,
         }
         self.job_quit_events.append(event)
-        print("Agent {} {}; the {} at ({}, {}) is open again. "
+        simulation_log(self, "Agent {} {}; the {} at ({}, {}) is open again. "
               "Agents previously rejected here may reapply.".format(
             former_holder.id, reason, former_holder.job,
             location[0], location[1]
@@ -260,7 +269,7 @@ class World:
                 "tax_collected": 0,
             })
         for region in self.regions:
-            print("Region {} '{}' ({}): rows {}-{}, cols {}-{}; wage x{}, cost of living x{}".format(
+            simulation_log(self, "Region {} '{}' ({}): rows {}-{}, cols {}-{}; wage x{}, cost of living x{}".format(
                 region["id"], region["name"], region["country"],
                 region["row_start"], region["row_end"],
                 region["col_start"], region["col_end"],
@@ -426,6 +435,48 @@ class World:
         first, second = self.regions[first_id], self.regions[second_id]
         return (abs(first["block_row"] - second["block_row"])
                 + abs(first["block_col"] - second["block_col"]))
+
+    def _build_building_indexes(self):
+        """Cache fixed building locations by type and region after world setup."""
+        by_type = {}
+        by_region = {region["id"]: {} for region in self.regions}
+        for row in range(self.rows):
+            for col in range(self.cols):
+                building_type = self.grid[row][col]
+                if not building_type:
+                    continue
+                location = (row, col)
+                by_type.setdefault(building_type, []).append(location)
+                region_id = self.region_of(row, col)
+                by_region[region_id].setdefault(building_type, []).append(location)
+
+        self.building_locations_by_type = {
+            building_type: tuple(locations)
+            for building_type, locations in by_type.items()
+        }
+        self.building_locations_by_region = {
+            region_id: {
+                building_type: tuple(locations)
+                for building_type, locations in type_map.items()
+            }
+            for region_id, type_map in by_region.items()
+        }
+        self.job_buildings_by_region = {
+            region_id: tuple(
+                location
+                for building_type in (1, 2, 4, 5, 8, 9, 10)
+                for location in by_region[region_id].get(building_type, ())
+            )
+            for region_id in by_region
+        }
+
+    def buildings_of_type(self, building_type, region_id=None):
+        """Return cached locations for a building type, optionally by region."""
+        if region_id is None:
+            return self.building_locations_by_type.get(building_type, ())
+        return self.building_locations_by_region.get(region_id, {}).get(
+            building_type, ()
+        )
 
     def same_country(self, first_id, second_id):
         return self.regions[first_id]["country"] == self.regions[second_id]["country"]

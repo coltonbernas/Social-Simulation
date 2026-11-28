@@ -32,6 +32,12 @@ class ConfigDialog(tk.Toplevel):
         self.predefined_start_var = tk.BooleanVar(
             value=bool(config_data.get("start_with_predefined_positions", False))
         )
+        performance_config = config_data.get("Performance", {})
+        self.quiet_mode_var = tk.BooleanVar(
+            value=bool(performance_config.get(
+                "quiet_mode", config_data.get("quiet_mode", True)
+            ))
+        )
         self.controls = {}
 
         # Hide window while constructing UI to eliminate loading flicker/lag
@@ -117,6 +123,21 @@ class ConfigDialog(tk.Toplevel):
             borderwidth=0,
             font=(FONT, 9),
         ).pack(anchor="w", pady=(8, 0))
+
+        tk.Checkbutton(
+            header,
+            text="Quiet mode (suppress individual agent event messages)",
+            variable=self.quiet_mode_var,
+            bg=BG,
+            fg=TEXT,
+            selectcolor=PANEL,
+            activebackground=BG,
+            activeforeground=TEXT,
+            highlightthickness=0,
+            relief="flat",
+            borderwidth=0,
+            font=(FONT, 9),
+        ).pack(anchor="w", pady=(3, 0))
 
         ttk.Button(
             header,
@@ -374,6 +395,7 @@ class ConfigDialog(tk.Toplevel):
             "enabled": enabled_var,
             "value": val_var,
             "default": default_val,
+            "scale": scale,
         }
 
     def _open_disease_builder(self):
@@ -541,6 +563,7 @@ class ConfigDialog(tk.Toplevel):
     def _on_confirm(self):
         self._cleanup_bindings()
         self.result["start_with_predefined_positions"] = self.predefined_start_var.get()
+        self.result.setdefault("Performance", {})["quiet_mode"] = self.quiet_mode_var.get()
         
         # Ensure Custom Diseases from original_config are preserved if not overwritten
         if "Custom Diseases" in self.original_config and "Custom Diseases" not in self.result:
@@ -562,6 +585,10 @@ class ConfigDialog(tk.Toplevel):
     def _on_defaults(self):
         """Resets the UI controls to the values present when the dialog was opened."""
         self.predefined_start_var.set(False)
+        performance_config = self.original_config.get("Performance", {})
+        self.quiet_mode_var.set(bool(performance_config.get(
+            "quiet_mode", self.original_config.get("quiet_mode", True)
+        )))
         for key_path, ctrl in self.controls.items():
             # Retrieve the value from the original_config passed during __init__
             curr = self.original_config
@@ -603,6 +630,9 @@ class ConfigDialog(tk.Toplevel):
                  current_data["Custom Diseases"] = self.original_config["Custom Diseases"]
 
             current_data["start_with_predefined_positions"] = self.predefined_start_var.get()
+            current_data.setdefault("Performance", {})[
+                "quiet_mode"
+            ] = self.quiet_mode_var.get()
             for key_path, ctrl in self.controls.items():
                 val = ctrl["value"].get()
                 curr = current_data
@@ -630,6 +660,10 @@ class ConfigDialog(tk.Toplevel):
             self.predefined_start_var.set(
                 bool(loaded_data.get("start_with_predefined_positions", False))
             )
+            performance_config = loaded_data.get("Performance", {})
+            self.quiet_mode_var.set(bool(performance_config.get(
+                "quiet_mode", loaded_data.get("quiet_mode", True)
+            )))
             
             # Update custom diseases in result
             if "Custom Diseases" in loaded_data:
@@ -643,6 +677,11 @@ class ConfigDialog(tk.Toplevel):
                     for k in key_path[:-1]:
                         curr = curr[k]
                     val = curr[key_path[-1]]
+                    scale = ctrl["scale"]
+                    if val > scale.cget("to"):
+                        scale.configure(to=val * 1.5)
+                    elif val < scale.cget("from"):
+                        scale.configure(from_=min(0, val))
                     ctrl["value"].set(val)
                     ctrl["enabled"].set(True)
                 except KeyError:

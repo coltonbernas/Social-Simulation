@@ -1,6 +1,14 @@
 """Region-to-region migration with a wealth gap, entry barriers, refugees and tension."""
 import random
 
+try:
+    from .simulation_log import simulation_log
+except ImportError:
+    try:
+        from pythonFiles.simulation_log import simulation_log
+    except ImportError:
+        from simulation_log import simulation_log
+
 
 def setting(world_obj, key, fallback):
     return world_obj._setting("Migration", key, fallback)
@@ -46,7 +54,7 @@ def move_agent(agent, world_obj, dest_id, cost, refugee=False):
         agent.wealth -= cost
         if random.random() < setting(world_obj, "refugee_death_risk", 0.05):
             agent.damage_health(agent.health, "dangerous journey as a refugee", world_obj)
-            print("Agent {} died trying to reach {} as a refugee.".format(agent.id, dest_name))
+            simulation_log(world_obj, "Agent {} died trying to reach {} as a refugee.".format(agent.id, dest_name))
             return False
         agent.damage_health(setting(world_obj, "refugee_health_loss", 15),
                             "dangerous journey as a refugee", world_obj)
@@ -86,7 +94,7 @@ def move_agent(agent, world_obj, dest_id, cost, refugee=False):
     agent.migration_target_position = spot
     agent.migration_cost = cost
     agent.migration_is_refugee = refugee
-    print("Agent {} began travelling from {} to {} (cost ${:,}).".format(
+    simulation_log(world_obj, "Agent {} began travelling from {} to {} (cost ${:,}).".format(
         agent.id, source_name, dest_name, cost))
     return True
 
@@ -131,7 +139,7 @@ def _move_one_tile(agent, world_obj, destination):
         occupants.add(agent.id)
         if world_obj.agent_grid[destination[0]][destination[1]] == 0:
             world_obj.agent_grid[destination[0]][destination[1]] = agent.id
-    print("Agent {} travelled to ({}, {}).".format(
+    simulation_log(world_obj, "Agent {} travelled to ({}, {}).".format(
         agent.id, destination[0], destination[1]
     ))
 
@@ -192,7 +200,7 @@ def _advance_migrations(population, world_obj):
         }
         agent.migration_history.append(record)
         world_obj.migration_events.append(record)
-        print("Agent {} {} from {} to {} (cost ${:,}).".format(
+        simulation_log(world_obj, "Agent {} {} from {} to {} (cost ${:,}).".format(
             agent.id, "fled as a refugee" if refugee else "migrated",
             record["from"], record["to"], cost
         ))

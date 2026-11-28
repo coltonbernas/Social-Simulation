@@ -50,6 +50,14 @@ except ImportError:
             contagiousness_from_r0, register_custom_disease,
         )
 
+try:
+    from ..simulation_log import quiet_mode_enabled
+except ImportError:
+    try:
+        from pythonFiles.simulation_log import quiet_mode_enabled
+    except ImportError:
+        from simulation_log import quiet_mode_enabled
+
 TIME_INTERVALS = {
     "Day": 1,
     "Week": 7,
@@ -1032,6 +1040,32 @@ class SimulationWindow:
         """Turn the events added during the last turn into coloured log lines."""
         def new(name):
             return getattr(self.world, name)[before[name]:]
+
+        if quiet_mode_enabled(self.world):
+            labels = (
+                ("building_entries", "building entries"),
+                ("hiring_events", "hires"),
+                ("job_quit_events", "jobs reopened"),
+                ("death_events", "deaths"),
+                ("school_events", "school events"),
+                ("grocery_events", "grocery purchases"),
+                ("disease_events", "disease events"),
+                ("relationship_events", "relationship events"),
+                ("birth_events", "births"),
+                ("money_transfer_events", "money transfers"),
+                ("house_events", "house events"),
+                ("hospital_events", "hospital visits"),
+                ("migration_events", "migrations"),
+            )
+            summary = [
+                "{} {}".format(len(new(name)), label)
+                for name, label in labels if new(name)
+            ]
+            if summary:
+                self._log("Turn {}: {}.".format(
+                    self.world.turnNo, ", ".join(summary)
+                ))
+            return
  
         for e in new("hiring_events"):
             self._log("Turn {}: Agent {} got the {} (score {}, needed {}).".format(

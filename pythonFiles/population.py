@@ -1,8 +1,17 @@
 import random
 
 try:
+    from .simulation_log import simulation_log, quiet_mode_enabled
+except ImportError:
+    try:
+        from pythonFiles.simulation_log import simulation_log, quiet_mode_enabled
+    except ImportError:
+        from simulation_log import simulation_log, quiet_mode_enabled
+
+try:
     from .agent import Agent
     from .migration import process_migration
+    from .spatial import nearby_agent_pairs
     from .config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
     from .disease import (
         activate_pending_infections, combine_parent_immune_systems,
@@ -12,6 +21,7 @@ except ImportError:
     try:
         from pythonFiles.agent import Agent
         from pythonFiles.migration import process_migration
+        from pythonFiles.spatial import nearby_agent_pairs
         from pythonFiles.config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
         from pythonFiles.disease import (
             activate_pending_infections, combine_parent_immune_systems,
@@ -20,6 +30,7 @@ except ImportError:
     except ImportError:
         from agent import Agent
         from migration import process_migration
+        from spatial import nearby_agent_pairs
         from config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
         from disease import (
             activate_pending_infections, combine_parent_immune_systems,
@@ -239,7 +250,7 @@ class Population:
             "gender": newborn.gender,
             "religion": newborn.religion,
         })
-        print("Agent {} was born to {} and {}; spawned at ({}, {}); age: {}; "
+        simulation_log(world_obj, "Agent {} was born to {} and {}; spawned at ({}, {}); age: {}; "
               "natural death age: {}; intelligence: {}; willpower: {}; "
               "personality: {}; gender: {}; ethnicity: {}; religion: {}.".format(
             newborn.id, first_parent.name, second_parent.name,
@@ -302,7 +313,7 @@ class Population:
                 "empty_locations": second_locations,
             },
         ))
-        print("{} interacted with {} (relationship: {} points; {}). They exchanged {} and {} known empty location(s).".format(
+        simulation_log(world_obj, "{} interacted with {} (relationship: {} points; {}). They exchanged {} and {} known empty location(s).".format(
             first.name, second.name, relationship_points, relationship_stage,
             len(first_locations), len(second_locations)
         ))
@@ -354,7 +365,7 @@ class Population:
         }
         world_obj.relationship_events.append(event)
         if event["stage_changed"]:
-            print("{} and {} are now {} ({} relationship points).".format(
+            simulation_log(world_obj, "{} and {} are now {} ({} relationship points).".format(
                 first.name, second.name, stage, points
             ))
         return stage, points
@@ -410,7 +421,7 @@ class Population:
                 world_obj.vaccine_progress[d_id] += total_intel * scaling_factor
                 if world_obj.vaccine_progress[d_id] >= 1.0:
                     world_obj.available_vaccines.add(d_id)
-                    print("VACCINE ALERT: A vaccine for {} has been researched and is now available!".format(
+                    simulation_log(world_obj, "VACCINE ALERT: A vaccine for {} has been researched and is now available!".format(
                         DISEASES[d_id].name
                     ))
 
@@ -431,7 +442,7 @@ class Population:
             "receiver_wealth": receiver.wealth,
         }
         world_obj.money_transfer_events.append(event)
-        print("{} transferred ${:,} to {} ({}). Wealth is now ${:,} and ${:,}.".format(
+        simulation_log(world_obj, "{} transferred ${:,} to {} ({}). Wealth is now ${:,} and ${:,}.".format(
             giver.name, amount, receiver.name, reason,
             giver.wealth, receiver.wealth
         ))
@@ -452,7 +463,7 @@ class Population:
                 if random.random() < 0.20:
                     previous_religion = agent.religion
                     agent.religion = "Unaffiliated"
-                    print("Agent {} became unaffiliated at age 10 (previous religion: {}).".format(
+                    simulation_log(world_obj, "Agent {} became unaffiliated at age 10 (previous religion: {}).".format(
                         agent.id, previous_religion
                     ))
             if agent.age >= agent.death_age:
@@ -466,17 +477,15 @@ class Population:
             agent.move(world_obj)
 
         current_sightings = {agent.id: set() for agent in self.agents}
-        for index, first in enumerate(self.agents):
-            for second in self.agents[index + 1:]:
-                if max(abs(first.pos_x - second.pos_x), abs(first.pos_y - second.pos_y)) <= 1:
-                    current_sightings[first.id].add(second.id)
-                    current_sightings[second.id].add(first.id)
-                    newly_visible = (
-                        second.id not in first.visible_agent_ids
-                        and first.id not in second.visible_agent_ids
-                    )
-                    if newly_visible:
-                        self.share_information(first, second, world_obj)
+        for first, second in nearby_agent_pairs(self.agents):
+            current_sightings[first.id].add(second.id)
+            current_sightings[second.id].add(first.id)
+            newly_visible = (
+                second.id not in first.visible_agent_ids
+                and first.id not in second.visible_agent_ids
+            )
+            if newly_visible:
+                self.share_information(first, second, world_obj)
 
         for agent in self.agents:
             agent.visible_agent_ids = current_sightings[agent.id]
@@ -598,7 +607,7 @@ class Population:
                 "stage_changed": True,
                 "reason": "held a wedding costing $2,000",
             })
-            print("{} and {} got married after dating for five turns; their wedding cost $2,000.".format(
+            simulation_log(world_obj, "{} and {} got married after dating for five turns; their wedding cost $2,000.".format(
                 first.name, second.name
             ))
 
@@ -630,7 +639,7 @@ class Population:
                     "stage_changed": True,
                     "reason": "dating relationship ended when an agent died",
                 })
-                print("{} and {} are no longer dating because {} died.".format(
+                simulation_log(world_obj, "{} and {} are no longer dating because {} died.".format(
                     agent.name, former_partner.name, agent.name
                 ))
             agent.dating_partner_id = None
@@ -677,10 +686,33 @@ class Population:
             "cause": cause,
         })
         self.agents.remove(agent)
-        print("Agent {} died from {} at age {}.".format(agent.id, cause, agent.age))
+        simulation_log(world_obj, "Agent {} died from {} at age {}.".format(agent.id, cause, agent.age))
 
     def print_stat_card(self, world_obj):
         """Print the final building, employment and communication history."""
+        if quiet_mode_enabled(world_obj):
+            living = len(self.agents)
+            total = len(self.all_agents)
+            average_health = (
+                sum(agent.health for agent in self.agents) / living if living else 0
+            )
+            average_wealth = (
+                sum(agent.wealth for agent in self.agents) / living if living else 0
+            )
+            employed = sum(1 for agent in self.agents if agent.job)
+            sick = sum(1 for agent in self.agents if agent.diseases)
+            print("\nSIMULATION SUMMARY")
+            print("Turns completed: {}".format(world_obj.turnNo))
+            print("Agents: {} alive, {} deceased".format(living, total - living))
+            print("Employed: {}; sick: {}; open jobs: {}".format(
+                employed, sick, world_obj.open_jobs
+            ))
+            print("Average health: {:.1f}; average wealth: ${:,.0f}".format(
+                average_health, average_wealth
+            ))
+            print("Wealth Gini coefficient: {}".format(self.wealth_gini()))
+            return
+
         print("\n" + "=" * 58)
         print("POST-GAME STAT CARD")
         print("=" * 58)
@@ -1026,6 +1058,39 @@ class Population:
                                if start_turn <= event["turn"] <= end_turn]
         births = [event for event in world_obj.birth_events
                   if start_turn <= event["turn"] <= end_turn]
+        if quiet_mode_enabled(world_obj):
+            summary_items = (
+                ("building entries", len(entries)),
+                ("hires", len(hires)),
+                ("rejections", len(rejections)),
+                ("jobs reopened", len(quits)),
+                ("births", len(births)),
+                ("relationship events", len(relationship_events)),
+                ("house events", len(house_events)),
+                ("school events", len(school_events)),
+                ("grocery purchases", len(grocery_events)),
+                ("disease events", len(disease_events)),
+                ("hospital visits", sum(
+                    1 for event in world_obj.hospital_events
+                    if start_turn <= event["admitted_turn"] <= end_turn
+                )),
+                ("communications", len(communications)),
+                ("money transfers", len(money_transfers)),
+            )
+            summary = ", ".join(
+                "{} {}".format(count, name)
+                for name, count in summary_items if count
+            ) or "no events"
+            death_count = sum(
+                1 for event in world_obj.death_events
+                if start_turn <= event["turn"] <= end_turn
+            )
+            if death_count:
+                summary += ", {} deaths".format(death_count)
+            print("BATCH SUMMARY: Turns {}-{}; {}; {} open jobs.".format(
+                start_turn, end_turn, summary, world_obj.open_jobs
+            ))
+            return
         print("\n" + "-" * 58)
         print("BATCH REPORT: Turns {}-{}".format(start_turn, end_turn))
         print("Building entries:")

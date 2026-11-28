@@ -1,5 +1,8 @@
 {
     "start_with_predefined_positions": false,
+  "Performance": {
+    "quiet_mode": true
+  },
   "World Settings": {
     "rows": 20,
     "cols": 20
