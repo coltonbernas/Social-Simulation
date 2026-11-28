@@ -38,6 +38,20 @@ Settings live in `pythonFiles/configs/`:
 
 Each file sets world size, building counts, population size, starting stats, disease chance, job and income values, grocery and hunger rules, stress effects, regions, and migration settings. The GUI includes a config dialog for editing these.
 
+Disease contagiousness is a per-contact infection probability from `0` to `1`. The predefined values are illustrative approximations derived from representative basic reproduction number (R0) estimates using `p = 1 - 1/R0`; this is not a direct epidemiological conversion because R0 also depends on contact patterns and infectious duration.
+
+| Disease | R0 used | Per-contact probability | Reference |
+| --- | ---: | ---: | --- |
+| Common cold | 2.0* | 0.50 | *Common cold* is caused by many viruses and has no single established R0; this is an illustrative respiratory-virus proxy. |
+| COVID-19 | 2.2 | 0.55 | [Li et al., early Wuhan estimate](https://pmc.ncbi.nlm.nih.gov/articles/PMC7121484/) |
+| Influenza | 1.28 | 0.22 | [Biggerstaff et al., seasonal influenza systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC4169819/) |
+| Measles | 15.0 | 0.93 | [Guerra et al., measles systematic review](https://doi.org/10.1016/S1473-3099(17)30307-9); midpoint of the commonly cited 12-18 range |
+| Pneumonic plague | 2.4 | 0.58 | [Majumder et al., 2017 Madagascar outbreak](https://pmc.ncbi.nlm.nih.gov/articles/PMC6224036/) |
+
+*The common-cold value is a generic illustrative proxy, not a measured disease-specific R0.*
+
+The custom disease builder lets users enter either a `0`-`1` per-contact probability or an R0 value (at least `1`); when R0 is selected, it calculates and saves the corresponding probability using the approximation above.
+
 ## Tests
 
 From the repository root:
