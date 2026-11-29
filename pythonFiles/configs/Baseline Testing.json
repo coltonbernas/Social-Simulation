@@ -1,5 +1,14 @@
 {
     "start_with_predefined_positions": false,
+    "Performance": {
+        "quiet_mode": true,
+        "max_event_history": 5000,
+        "ui_refresh_every_n_turns": 2,
+        "draw_every_n_turns": 2,
+        "agent_table_every_n_turns": 10,
+        "max_neighbors_per_agent": 32,
+        "agent_memory_cap": 250
+    },
     "World Settings": {
         "rows": 250,
         "cols": 250
@@ -19,7 +28,7 @@
         "premium_house": 250
     },
     "Agent & Population": {
-        "agent_count": 750,
+        "agent_count": 1000,
         "starting_wealth": 0,
         "starting_health_min": 50,
         "health_min": 0,

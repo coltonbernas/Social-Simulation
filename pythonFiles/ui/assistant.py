@@ -1324,10 +1324,15 @@ class SimulationGuide:
     )
 
     def _event_lengths(self):
+        """Snapshot event generation counters (survives ring-buffer trimming)."""
         world = self.window.world
         if world is None:
             return {}
-        return {name: len(getattr(world, name, [])) for name in self.WATCHED_EVENTS}
+        generation = getattr(world, "event_generation", {})
+        return {
+            name: generation.get(name, len(getattr(world, name, [])))
+            for name in self.WATCHED_EVENTS
+        }
 
     def _record_turn(self):
         """Save this turn's stats and new events so a later question can replay it."""
@@ -1339,7 +1344,7 @@ class SimulationGuide:
         events = []
         for name in self.WATCHED_EVENTS:
             start = self._seen.get(name, 0)
-            for event in getattr(world, name, [])[start:current.get(name, 0)]:
+            for event in world.events_since(name, start):
                 line = self._format_event(name, event)
                 if line:
                     events.append(line)
@@ -1354,6 +1359,9 @@ class SimulationGuide:
             ),
             "events": events[:40],
         }
+        if len(self._journal) > 300:
+            for old_turn in sorted(self._journal)[:-300]:
+                self._journal.pop(old_turn, None)
 
     def _format_event(self, name, event):
         agent = event.get("agent_id", "?")
@@ -1513,7 +1521,7 @@ class SimulationGuide:
                 notes.append((label, delta))
         world = self.window.world
         start = self._seen.get("migration_events", 0)
-        arrivals = getattr(world, "migration_events", [])[start:] if world else []
+        arrivals = world.events_since("migration_events", start) if world else []
         refugees = sum(1 for event in arrivals if event.get("refugee"))
         moves = len(arrivals) - refugees
         if moves:

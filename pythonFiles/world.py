@@ -4,12 +4,30 @@ import math
 from pathlib import Path
 
 try:
-    from .simulation_log import simulation_log
+    from .simulation_log import simulation_log, performance_setting
 except ImportError:
     try:
-        from pythonFiles.simulation_log import simulation_log
+        from pythonFiles.simulation_log import simulation_log, performance_setting
     except ImportError:
-        from simulation_log import simulation_log
+        from simulation_log import simulation_log, performance_setting
+
+EVENT_LIST_NAMES = (
+    "house_events",
+    "hospital_events",
+    "grocery_events",
+    "school_events",
+    "building_entries",
+    "job_application_events",
+    "hiring_events",
+    "job_quit_events",
+    "death_events",
+    "communication_events",
+    "relationship_events",
+    "birth_events",
+    "money_transfer_events",
+    "disease_events",
+    "migration_events",
+)
 
 # Shared path to the default config
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "default.json"
@@ -85,6 +103,7 @@ class World:
         self.hospitals = set()
         self.hospital_occupants = {}
         self.houses = {}
+        self.house_residents = {}
         self.house_owners = {}
         self.agent_lookup = {}
 
@@ -103,6 +122,7 @@ class World:
         self.money_transfer_events = []
         self.disease_events = []
         self.migration_events = []
+        self.event_generation = {name: 0 for name in EVENT_LIST_NAMES}
         try:
             from .disease import DISEASES, refresh_diseases
         except ImportError:
@@ -148,22 +168,66 @@ class World:
         self.time_step_days = 365.25
         self.duration_days = None
         self.elapsed_days = 0.0
+        self._house_cost_cache = {}
 
     @property
     def open_jobs(self):
-        return sum(self.job_capacities[location] - len(holders)
-                   for location, holders in self.building_jobs.items())
+        return sum(
+            self.job_capacities[location] - len(self.building_jobs[location])
+            for locations in self.open_job_locations_by_region.values()
+            for location in locations
+        )
+
+    def record_event(self, list_name, event):
+        """Append an event and keep the history list within the configured bound."""
+        events = getattr(self, list_name)
+        events.append(event)
+        if list_name in self.event_generation:
+            self.event_generation[list_name] += 1
+        max_history = performance_setting(self, "max_event_history", 5000)
+        if (isinstance(max_history, int) and not isinstance(max_history, bool)
+                and max_history > 0 and len(events) > max_history):
+            del events[:-max_history]
+
+    def events_since(self, list_name, previous_generation):
+        """Return events added since a prior generation counter snapshot."""
+        current = self.event_generation.get(list_name, 0)
+        delta = current - previous_generation
+        if delta <= 0:
+            return []
+        events = getattr(self, list_name)
+        if delta >= len(events):
+            return list(events)
+        return events[-delta:]
+
+    def sync_open_job(self, location):
+        """Keep the regional open-job index aligned with current vacancies."""
+        holders = self.building_jobs.get(location)
+        capacity = self.job_capacities.get(location)
+        if holders is None or capacity is None:
+            return
+        region_id = self.region_of(*location)
+        bucket = self.open_job_locations_by_region.setdefault(region_id, set())
+        if len(holders) < capacity:
+            bucket.add(location)
+        else:
+            bucket.discard(location)
+
+    def open_jobs_in_region(self, region_id):
+        """Return workplace locations in a region that still have vacancies."""
+        return self.open_job_locations_by_region.get(region_id, ())
 
     def can_accept_application(self, agents):
         return any(
-            len(holders) < self.job_capacities[location]
+            len(self.building_jobs[location]) < self.job_capacities[location]
             and any(
                 agent.can_apply_for_type(self.grid[location[0]][location[1]], self)
                 and agent.applied_buildings.get(location)
                 != self.job_opening_versions[location]
                 for agent in agents
             )
-            for location, holders in self.building_jobs.items()
+            for locations in self.open_job_locations_by_region.values()
+            for location in locations
         )
 
     def hospital_patient_capacity(self, location):
@@ -184,10 +248,12 @@ class World:
 
     def hospital_patient_count(self, location):
         """Count living agents currently admitted at a hospital."""
-        return sum(
-            1 for agent in self.agent_lookup.values()
-            if agent.health > 0 and agent.hospitalized_at == location
-        )
+        count = 0
+        for agent_id in self.hospital_occupants.get(location, ()):
+            agent = self.agent_lookup.get(agent_id)
+            if agent is not None and agent.health > 0 and agent.hospitalized_at == location:
+                count += 1
+        return count
 
     def hospital_has_patient_capacity(self, location):
         return (location in self.hospitals
@@ -210,6 +276,7 @@ class World:
             return False
         holders.remove(former_holder.id)
         self.job_opening_versions[location] += 1
+        self.sync_open_job(location)
         event = {
             "turn": self.turnNo + 1,
             "agent_id": former_holder.id,
@@ -217,7 +284,7 @@ class World:
             "position": location,
             "reason": reason,
         }
-        self.job_quit_events.append(event)
+        self.record_event("job_quit_events", event)
         simulation_log(self, "Agent {} {}; the {} at ({}, {}) is open again. "
               "Agents previously rejected here may reapply.".format(
             former_holder.id, reason, former_holder.job,
@@ -421,6 +488,7 @@ class World:
                 self.hospital_occupants[location] = set()
             elif building_type in (6, 7, 11, 12):
                 self.houses[location] = set()
+                self.house_residents[location] = set()
             if building_type in (1, 2, 4, 5, 8, 9, 10):
                 capacity = {1: 1, 2: 1, 4: 2, 5: max(0, int(self._setting(
                     "Health & Disease", "hospital_max_doctors_for_capacity", 2
@@ -468,6 +536,10 @@ class World:
                 for location in by_region[region_id].get(building_type, ())
             )
             for region_id in by_region
+        }
+        self.open_job_locations_by_region = {
+            region_id: set(locations)
+            for region_id, locations in self.job_buildings_by_region.items()
         }
 
     def buildings_of_type(self, building_type, region_id=None):
@@ -594,6 +666,12 @@ class World:
         return max(50, min(90, 60 + (annual_income - 36525) * 13 / (91312 - 36525)))
 
     def house_cost(self, house_type, region_id):
+        region = self.regions[region_id]
+        price_factor = region.get("housing_price_factor", 1.0)
+        cache_key = (house_type, region_id, price_factor)
+        cached = self._house_cost_cache.get(cache_key)
+        if cached is not None:
+            return cached
         house_prices = {
             6: ("budget_house_cost", 300),
             7: ("premium_house_cost", 700),
@@ -605,10 +683,11 @@ class World:
         else:
             key, fallback = house_prices[house_type]
             base = self._setting("Economy & Jobs", key, fallback)
-        region = self.regions[region_id]
-        return int(round(base * region["cost_multiplier"]
-                         * region.get("housing_price_factor", 1.0)
+        cost = int(round(base * region["cost_multiplier"]
+                         * price_factor
                          * region.get("home_quality", 1.0)))
+        self._house_cost_cache[cache_key] = cost
+        return cost
 
     def collect_tax(self, region_id, gross):
         """Take income tax from a wage and put it in the region's treasury."""
@@ -622,24 +701,33 @@ class World:
         """Each region pays unemployed adults from its treasury until it runs out."""
         share = self._setting("Economy & Jobs", "welfare_per_unemployed", 20)
         min_age = self._setting("Migration", "min_age", 18)
+        by_region = {region["id"]: [] for region in self.regions}
+        for agent in agents:
+            if agent.age >= min_age and agent.job is None:
+                by_region[agent.region].append(agent)
         for region in self.regions:
-            for agent in agents:
-                if agent.region != region["id"] or agent.age < min_age or agent.job is not None:
-                    continue
+            for agent in by_region[region["id"]]:
                 pay = min(share, region["treasury"])
                 if pay <= 0:
                     break
                 region["treasury"] -= pay
                 agent.wealth += pay
 
+    def register_house_resident(self, location, agent_id):
+        """Track permanent household membership separately from tile occupancy."""
+        residents = self.house_residents.setdefault(location, set())
+        residents.add(agent_id)
+
+    def unregister_house_resident(self, location, agent_id):
+        residents = self.house_residents.get(location)
+        if residents is not None:
+            residents.discard(agent_id)
+
     def can_accept_resident(self, location, agent=None):
         """Allow up to six household members, limited to the owner's family/partner."""
         owner_id = self.house_owners.get(location)
-        residents = [
-            resident for resident in self.agent_lookup.values()
-            if resident.house == location
-        ]
-        if len(residents) >= 6:
+        # house_residents tracks who lives here; houses tracks who is currently on the tile.
+        if len(self.house_residents.get(location, ())) >= 6:
             return False
         if owner_id is None or agent is None:
             return True

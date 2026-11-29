@@ -93,6 +93,10 @@ class ConfigDialog(tk.Toplevel):
         self.option_add("*TCombobox*Listbox.selectForeground", BG)
         self.option_add("*TCombobox*Listbox.font", (FONT, 10))
 
+    # Top-level JSON keys that should not become auto-generated slider tabs.
+    # Performance numerics stay as JSON defaults; quiet_mode is a header checkbox.
+    _SKIP_AUTO_SECTIONS = frozenset({"Performance", "Custom Diseases"})
+
     def _build_ui(self):
         # Header
         header = ttk.Frame(self, padding=12)
@@ -105,7 +109,7 @@ class ConfigDialog(tk.Toplevel):
         ).pack(anchor="w")
         ttk.Label(
             header,
-            text="Adjust parameters with sliders or click values to type directly. Uncheck to use default.",
+            text="Pick a tab, adjust sliders or click values to type. Uncheck to use default.",
             style="Muted.TLabel",
         ).pack(anchor="w", pady=(2, 0))
 
@@ -145,98 +149,69 @@ class ConfigDialog(tk.Toplevel):
             command=self._open_disease_builder
         ).pack(side="right", anchor="n", pady=5)
 
-        # Scrollable container setup
-        container = ttk.Frame(self)
-        container.pack(fill="both", expand=True, padx=12, pady=5)
+        # One tab per top-level category keeps macOS Tk from collapsing hundreds
+        # of Scale widgets into overlapping labels in a single scroll canvas.
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True, padx=12, pady=5)
+        self._section_canvases = []
 
-        # highlightthickness=0 & bd=0 eliminate screen tearing artifacts
-        self.canvas = tk.Canvas(
-            container,
-            bg=PANEL,
-            highlightthickness=0,
-            bd=0
-        )
-        scrollbar = ttk.Scrollbar(container, orient="vertical", command=self.canvas.yview)
-        scroll_frame = ttk.Frame(self.canvas, style="Panel.TFrame")
-
-        scroll_frame.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
-        )
-        canvas_window = self.canvas.create_window((0, 0), window=scroll_frame, anchor="nw")
-
-        def _configure_canvas(event):
-            self.canvas.itemconfig(canvas_window, width=event.width)
-
-        self.canvas.bind("<Configure>", _configure_canvas)
-        self.canvas.configure(yscrollcommand=scrollbar.set)
-
-        self.canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        # Smooth Mouse Wheel Event Handler
         def _on_mousewheel(event):
+            canvas = getattr(self, "_active_canvas", None)
+            if canvas is None:
+                return
+            try:
+                if not canvas.winfo_exists():
+                    return
+            except tk.TclError:
+                return
             if event.num == 4:
-                self.canvas.yview_scroll(-1, "units")
+                canvas.yview_scroll(-1, "units")
             elif event.num == 5:
-                self.canvas.yview_scroll(1, "units")
+                canvas.yview_scroll(1, "units")
             else:
                 delta = int(-1 * (event.delta / 120))
                 if delta != 0:
-                    self.canvas.yview_scroll(delta * 2, "units")
+                    canvas.yview_scroll(delta * 2, "units")
 
-        # Bind wheel strictly to the window level to eliminate lag
         self.bind_all("<MouseWheel>", _on_mousewheel)
         self.bind_all("<Button-4>", _on_mousewheel)
         self.bind_all("<Button-5>", _on_mousewheel)
 
-        grid_state = {"row": 0, "col": 0}
+        for section_name, section_val in self.original_config.items():
+            if section_name in self._SKIP_AUTO_SECTIONS:
+                continue
+            if not isinstance(section_val, dict):
+                # Flat top-level numbers (legacy) go into a Misc tab later if needed.
+                continue
+            tab = ttk.Frame(notebook, style="Panel.TFrame")
+            notebook.add(tab, text=section_name[:24])
+            scroll_frame, canvas = self._make_scrollable_tab(tab)
+            grid_state = {"row": 0, "col": 0}
+            self._parse_section(
+                scroll_frame, [section_name], section_name, section_val, grid_state,
+                show_root_header=False,
+            )
+            scroll_frame.columnconfigure(0, weight=1, uniform="col")
+            scroll_frame.columnconfigure(1, weight=1, uniform="col")
+            self._finalize_scroll(scroll_frame, canvas)
 
-        # Recursive parser reading directly from your nested JSON categories
-        def parse_data(key_path, name, val):
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
-                self._add_slider_card(scroll_frame, key_path, name, val, grid_state)
-            elif isinstance(val, dict):
-                # Move to the start of the next row if currently in column 1
-                if grid_state["col"] == 1:
-                    grid_state["row"] += 1
-                    grid_state["col"] = 0
+        def _on_tab_changed(_event=None):
+            try:
+                tab_id = notebook.select()
+                idx = notebook.index(tab_id)
+                if 0 <= idx < len(self._section_canvases):
+                    self._active_canvas = self._section_canvases[idx]
+            except tk.TclError:
+                pass
 
-                section_lbl = tk.Label(
-                    scroll_frame,
-                    text=name.upper(),
-                    bg=PANEL,
-                    fg=ACCENT,
-                    font=(FONT, 10, "bold"),
-                )
-                section_lbl.grid(
-                    row=grid_state["row"],
-                    column=0,
-                    columnspan=2,
-                    sticky="w",
-                    padx=10,
-                    pady=(16, 6)
-                )
-                grid_state["row"] += 1
-
-                for sub_k, sub_v in val.items():
-                    parse_data(key_path + [sub_k], sub_k, sub_v)
-
-        scroll_frame.columnconfigure(0, weight=1, uniform="col")
-        scroll_frame.columnconfigure(1, weight=1, uniform="col")
-
-        for k, v in self.original_config.items():
-            parse_data([k], k, v)
-
-        # Force update to ensure scrollregion is calculated correctly
-        scroll_frame.update_idletasks()
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        notebook.bind("<<NotebookTabChanged>>", _on_tab_changed)
+        if self._section_canvases:
+            self._active_canvas = self._section_canvases[0]
 
         # Footer Buttons
         btn_frame = ttk.Frame(self, padding=12)
         btn_frame.pack(fill="x")
 
-        # --- Config Management Section ---
         manage_frame = ttk.Frame(btn_frame)
         manage_frame.pack(side="left")
 
@@ -265,9 +240,85 @@ class ConfigDialog(tk.Toplevel):
             command=self._on_defaults
         ).pack(side="right")
 
+    def _make_scrollable_tab(self, parent):
+        container = ttk.Frame(parent, style="Panel.TFrame")
+        container.pack(fill="both", expand=True)
+        canvas = tk.Canvas(container, bg=PANEL, highlightthickness=0, bd=0)
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        scroll_frame = tk.Frame(canvas, bg=PANEL)
+
+        window_id = canvas.create_window((0, 0), window=scroll_frame, anchor="nw")
+
+        def _on_frame_configure(_event=None):
+            try:
+                bbox = canvas.bbox("all")
+                if bbox is not None:
+                    canvas.configure(scrollregion=bbox)
+            except tk.TclError:
+                pass
+
+        def _on_canvas_configure(event):
+            try:
+                canvas.itemconfig(window_id, width=max(event.width, 1))
+            except tk.TclError:
+                pass
+
+        scroll_frame.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self._section_canvases.append(canvas)
+        return scroll_frame, canvas
+
+    def _finalize_scroll(self, scroll_frame, canvas):
+        try:
+            scroll_frame.update_idletasks()
+            bbox = canvas.bbox("all")
+            if bbox is not None:
+                canvas.configure(scrollregion=bbox)
+        except tk.TclError:
+            pass
+
+    def _parse_section(self, parent, key_path, name, val, grid_state, show_root_header=True):
+        """Recursively add slider cards for nested config dicts into parent."""
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            self._add_slider_card(parent, key_path, name, val, grid_state)
+            return
+        if not isinstance(val, dict):
+            return
+        if show_root_header:
+            if grid_state["col"] == 1:
+                grid_state["row"] += 1
+                grid_state["col"] = 0
+            section_lbl = tk.Label(
+                parent,
+                text=name.upper(),
+                bg=PANEL,
+                fg=ACCENT,
+                font=(FONT, 10, "bold"),
+            )
+            section_lbl.grid(
+                row=grid_state["row"],
+                column=0,
+                columnspan=2,
+                sticky="w",
+                padx=10,
+                pady=(16, 6),
+            )
+            grid_state["row"] += 1
+        for sub_k, sub_v in val.items():
+            self._parse_section(parent, key_path + [sub_k], sub_k, sub_v, grid_state)
+
     def _add_slider_card(self, parent, key_path, name, default_val, grid_state):
-        card = tk.Frame(parent, bg=CARD, padx=10, pady=8, highlightthickness=1, highlightbackground=BORDER)
-        card.grid(row=grid_state["row"], column=grid_state["col"], sticky="ew", padx=6, pady=4)
+        card = tk.Frame(
+            parent, bg=CARD, padx=10, pady=6,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        card.grid(
+            row=grid_state["row"], column=grid_state["col"],
+            sticky="nsew", padx=6, pady=4,
+        )
 
         if grid_state["col"] == 1:
             grid_state["row"] += 1
@@ -282,11 +333,13 @@ class ConfigDialog(tk.Toplevel):
             min_v, max_v = 0.0, max(1.0, default_val * 3.0)
             val_var = tk.DoubleVar(value=default_val)
         else:
-            min_v, max_v = 0, max(100, int(default_val * 3))
+            # Cap slider range so huge defaults (e.g. 5000) do not create unwieldy scales.
+            span = max(100, abs(int(default_val)) * 3)
+            min_v, max_v = 0, min(span, 100000)
             val_var = tk.IntVar(value=default_val)
 
         top_row = tk.Frame(card, bg=CARD)
-        top_row.pack(fill="x", pady=(0, 4))
+        top_row.pack(fill="x", pady=(0, 2))
 
         chk = tk.Checkbutton(
             top_row,
@@ -325,6 +378,8 @@ class ConfigDialog(tk.Toplevel):
             font=(FONT, 9),
         )
 
+        # Fixed length avoids macOS Tk Scale height collapse when packed fill=x
+        # inside a canvas before the canvas has a real width.
         scale = tk.Scale(
             card,
             from_=min_v,
@@ -333,17 +388,18 @@ class ConfigDialog(tk.Toplevel):
             variable=val_var,
             resolution=0.01 if is_float else 1,
             showvalue=0,
+            length=220,
             bg=BORDER,
             fg=TEXT,
             troughcolor=PANEL,
             activebackground=ACCENT,
-            sliderlength=20,
+            sliderlength=16,
             sliderrelief="flat",
             bd=0,
             highlightthickness=0,
             state="normal",
         )
-        scale.pack(fill="x", expand=True, pady=(2, 0))
+        scale.pack(anchor="w", pady=(2, 0))
 
         def sync_label(*_):
             if is_float:

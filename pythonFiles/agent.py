@@ -1,12 +1,12 @@
 import random
 
 try:
-    from .simulation_log import simulation_log
+    from .simulation_log import simulation_log, performance_setting
 except ImportError:
     try:
-        from pythonFiles.simulation_log import simulation_log
+        from pythonFiles.simulation_log import simulation_log, performance_setting
     except ImportError:
-        from simulation_log import simulation_log
+        from simulation_log import simulation_log, performance_setting
 
 try:
     from .config import (
@@ -310,9 +310,26 @@ class Agent:
                         empty_locations.append((nx, ny))
         return empty_locations
 
-    def receive_message(self, empty_locations):
+    def receive_message(self, empty_locations, world_obj=None):
         """Remember cells another agent reports as building-free."""
         self.known_empty.update(empty_locations)
+        self._trim_spatial_memory(world_obj)
+
+    def _trim_spatial_memory(self, world_obj=None):
+        """Bound per-agent map memory so long runs stay within RAM limits."""
+        cap = performance_setting(world_obj, "agent_memory_cap", 250) if world_obj else 250
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+            return
+        if len(self.known_empty) > cap:
+            # Drop an arbitrary surplus; freshness is less important than a hard bound.
+            overflow = len(self.known_empty) - cap
+            for location in list(self.known_empty)[:overflow]:
+                self.known_empty.discard(location)
+        if len(self.visited_positions) > cap:
+            overflow = len(self.visited_positions) - cap
+            for location in list(self.visited_positions)[:overflow]:
+                self.visited_positions.discard(location)
+                self.position_visits.pop(location, None)
 
     def _get_cfg_val(self, world_obj, category, key, fallback):
         """Helper to read active dynamic parameters from world_obj.config."""
@@ -373,7 +390,7 @@ class Agent:
             self.school_completed = True
             self.schooling_at = None
             self.applied_buildings.clear()
-            world_obj.school_events.append({
+            world_obj.record_event("school_events", {
                 "turn": world_obj.turnNo + 1,
                 "agent_id": self.id,
                 "event": "graduated",
@@ -387,13 +404,10 @@ class Agent:
         if self.job is not None or self.school_completed or self.schooling_at is not None:
             return False
         available_jobs = [
-            location for location in world_obj.job_buildings_by_region.get(self.region, ())
-            for holders in (world_obj.building_jobs[location],)
-            if len(holders) < world_obj.job_capacities[location]
-               and self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
+            location for location in world_obj.open_jobs_in_region(self.region)
+            if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                and self.applied_buildings.get(location)
                != world_obj.job_opening_versions[location]
-               and self.in_my_region(world_obj, location)
         ]
         school_nearby = any(
             max(abs(location[0] - self.pos_x), abs(location[1] - self.pos_y)) <= 1
@@ -468,10 +482,11 @@ class Agent:
         self.house_turns_since_payment = 0
         self.house_rent_days = 0.0
         world_obj.houses[location].add(self.id)
+        world_obj.register_house_resident(location, self.id)
         event = {"turn": world_obj.turnNo + 1, "agent_id": self.id,
                  "event": "bought", "house_type": house_type,
                  "position": location, "amount": cost, "wealth": self.wealth}
-        world_obj.house_events.append(event)
+        world_obj.record_event("house_events", event)
         simulation_log(world_obj, "Agent {} bought a {} for ${:,} (wealth: ${:,}).".format(
             self.id, building_names[house_type], cost, self.wealth
         ))
@@ -499,13 +514,14 @@ class Agent:
             event = {"turn": world_obj.turnNo + 1, "agent_id": self.id,
                      "event": "paid", "house_type": house_type,
                      "position": self.house, "amount": cost, "wealth": self.wealth}
-            world_obj.house_events.append(event)
+            world_obj.record_event("house_events", event)
             simulation_log(world_obj, "Agent {} paid ${:,} rent for the {} (wealth: ${:,}).".format(
                 self.id, cost, building_names[house_type], self.wealth
             ))
         else:
             location = self.house
             world_obj.houses[location].discard(self.id)
+            world_obj.unregister_house_resident(location, self.id)
             self.house = None
             self.house_turns_since_payment = 0
             self.house_rent_days = 0.0
@@ -516,7 +532,7 @@ class Agent:
                      "event": "evicted", "house_type": house_type,
                      "position": location, "amount": cost, "wealth": self.wealth,
                      "mental_health": self.mental_health}
-            world_obj.house_events.append(event)
+            world_obj.record_event("house_events", event)
             simulation_log(world_obj, "Agent {} was evicted from the {}; lost 25 mental health (now {}).".format(
                 self.id, building_names[house_type], self.mental_health
             ))
@@ -547,7 +563,7 @@ class Agent:
             "mental_health": self.mental_health,
             "hunger": self.hunger,
         }
-        world_obj.grocery_events.append(event)
+        world_obj.record_event("grocery_events", event)
         if self.job == "Type 2 job":
             self.returning_to_job = True
         simulation_log(world_obj, "Agent {} bought food for ${:,} at the grocery store; hunger {}, health {}, mental health {}, wealth ${:,}.".format(
@@ -629,17 +645,15 @@ class Agent:
 
         visible_buildings = self.scan_surroundings(world_obj, rows, cols)
         job_targets = [
-            location for location in world_obj.job_buildings_by_region.get(self.region, ())
-            for job_holders in (world_obj.building_jobs[location],)
+            location for location in world_obj.open_jobs_in_region(self.region)
             if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                and self.applied_buildings.get(location)
                != world_obj.job_opening_versions[location]
-               and len(job_holders) < world_obj.job_capacities[location]
-               and self.in_my_region(world_obj, location)
         ]
         visible_empty = self.scan_empty_surroundings(world_obj, rows, cols)
         self.known_empty.update(visible_empty)
         self.known_empty.difference_update(visible_buildings)
+        self._trim_spatial_memory(world_obj)
 
         school_target = None
         if self.can_seek_school(world_obj):
@@ -683,21 +697,36 @@ class Agent:
         if self.house is not None:
             house_target = self.house
         elif not self.diseases:
-            affordable_houses = [
-                location
-                for building_type in (6, 7, 11, 12)
-                for location in world_obj.buildings_of_type(building_type, self.region)
-                if self.in_my_region(world_obj, location)
-                   and world_obj.can_accept_resident(location, self)
-                   and self.wealth >= world_obj.house_cost(
-                    world_obj.grid[location[0]][location[1]], self.region)
+            regional_home_types = [
+                building_type for building_type in (6, 7, 11, 12)
+                if world_obj.buildings_of_type(building_type, self.region)
             ]
-            house_target = min(
-                affordable_houses,
-                key=lambda location: (
-                    abs(location[0] - self.pos_x) + abs(location[1] - self.pos_y), location
-                ), default=None,
-            )
+            if regional_home_types:
+                cheapest_home = min(
+                    world_obj.house_cost(building_type, self.region)
+                    for building_type in regional_home_types
+                )
+            else:
+                cheapest_home = None
+            if cheapest_home is not None and self.wealth >= cheapest_home:
+                house_target = min(
+                    (
+                        location
+                        for building_type in regional_home_types
+                        for location in world_obj.buildings_of_type(
+                            building_type, self.region
+                        )
+                        if world_obj.can_accept_resident(location, self)
+                        and self.wealth >= world_obj.house_cost(
+                            building_type, self.region
+                        )
+                    ),
+                    key=lambda location: (
+                        abs(location[0] - self.pos_x) + abs(location[1] - self.pos_y),
+                        location,
+                    ),
+                    default=None,
+                )
 
         if hospital_target is not None:
             target_x, target_y = hospital_target
@@ -738,13 +767,10 @@ class Agent:
                 (self.pos_x, self.pos_y),
             )
             job_targets = [
-                location for location in world_obj.job_buildings_by_region.get(self.region, ())
-                for job_holders in (world_obj.building_jobs[location],)
+                location for location in world_obj.open_jobs_in_region(self.region)
                 if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
                    and self.applied_buildings.get(location)
                    != world_obj.job_opening_versions[location]
-                   and len(job_holders) < world_obj.job_capacities[location]
-                   and self.in_my_region(world_obj, location)
             ]
             if self.job == "Type 2 job":
                 return None
@@ -891,6 +917,7 @@ class Agent:
         new_position = (self.pos_x, self.pos_y)
         self.visited_positions.add(new_position)
         self.position_visits[new_position] = self.position_visits.get(new_position, 0) + 1
+        self._trim_spatial_memory(world_obj)
 
         building_location = (self.pos_x, self.pos_y)
         if world_obj.grid[self.pos_x][self.pos_y] in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
@@ -911,7 +938,7 @@ class Agent:
 
         building_type = world_obj.grid[self.pos_x][self.pos_y]
         if building_type and old_position != building_location:
-            world_obj.building_entries.append({
+            world_obj.record_event("building_entries", {
                 "turn": world_obj.turnNo + 1,
                 "agent_id": self.id,
                 "building_type": building_type,
@@ -947,7 +974,7 @@ class Agent:
                 "turns_in_hospital": None,
                 "outcome": "in treatment",
             }
-            world_obj.hospital_events.append(self.hospital_visit_event)
+            world_obj.record_event("hospital_events", self.hospital_visit_event)
             if self.job == "Type 2 job":
                 self.returning_to_job = True
             simulation_log(world_obj, "Agent {} entered the hospital with {}; immune repair is accelerated.".format(
@@ -963,7 +990,7 @@ class Agent:
         self.schooling_at = location
         self.school_turns = 0
         world_obj.school_occupants[location].add(self.id)
-        world_obj.school_events.append({
+        world_obj.record_event("school_events", {
             "turn": world_obj.turnNo + 1,
             "agent_id": self.id,
             "event": "enrolled",
@@ -999,12 +1026,9 @@ class Agent:
     def has_higher_paying_job(self, world_obj):
         """Return whether a reachable, untried opening pays more than this agent's job."""
         return any(
-            len(holders) < world_obj.job_capacities[location]
-            and self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
+            self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
             and self.applied_buildings.get(location) != world_obj.job_opening_versions[location]
-            and self.in_my_region(world_obj, location)
-            for location in world_obj.job_buildings_by_region.get(self.region, ())
-            for holders in (world_obj.building_jobs[location],)
+            for location in world_obj.open_jobs_in_region(self.region)
         )
 
     def can_apply_for_type(self, building_type, world_obj):
@@ -1065,16 +1089,17 @@ class Agent:
             "hired": hired,
             "job": job_title,
         }
-        world_obj.job_application_events.append(event)
+        world_obj.record_event("job_application_events", event)
         if hired:
             previous_job = self.job
             previous_location = self.employed_at
             if previous_job is not None:
                 world_obj.reopen_job(previous_location, self)
             world_obj.building_jobs[building_location].add(self.id)
+            world_obj.sync_open_job(building_location)
             self.job = job_title
             self.employed_at = building_location
-            world_obj.hiring_events.append(event.copy())
+            world_obj.record_event("hiring_events", event.copy())
             simulation_log(world_obj, "Agent {} successfully got the {} at the {}!".format(
                 self.id, job_title, building_names[building_type]
             ))

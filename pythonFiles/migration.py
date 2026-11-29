@@ -78,6 +78,7 @@ def move_agent(agent, world_obj, dest_id, cost, refugee=False):
         agent.returning_to_job = False
     if agent.house is not None:
         world_obj.houses[agent.house].discard(agent.id)
+        world_obj.unregister_house_resident(agent.house, agent.id)
         agent.house = None
         agent.house_turns_since_payment = 0
         agent.house_rent_days = 0.0
@@ -199,7 +200,7 @@ def _advance_migrations(population, world_obj):
             "refugee": refugee,
         }
         agent.migration_history.append(record)
-        world_obj.migration_events.append(record)
+        world_obj.record_event("migration_events", record)
         simulation_log(world_obj, "Agent {} {} from {} to {} (cost ${:,}).".format(
             agent.id, "fled as a refugee" if refugee else "migrated",
             record["from"], record["to"], cost

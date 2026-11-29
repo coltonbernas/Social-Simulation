@@ -51,12 +51,12 @@ except ImportError:
         )
 
 try:
-    from ..simulation_log import quiet_mode_enabled
+    from ..simulation_log import quiet_mode_enabled, performance_setting
 except ImportError:
     try:
-        from pythonFiles.simulation_log import quiet_mode_enabled
+        from pythonFiles.simulation_log import quiet_mode_enabled, performance_setting
     except ImportError:
-        from simulation_log import quiet_mode_enabled
+        from simulation_log import quiet_mode_enabled, performance_setting
 
 TIME_INTERVALS = {
     "Day": 1,
@@ -758,6 +758,32 @@ class SimulationWindow:
             self.start_button.configure(text="⏸  Pause")
             self._schedule_step()
 
+    @staticmethod
+    def _apply_scale_performance_defaults(config):
+        """Fill in large-population Performance defaults without overriding user values."""
+        if not isinstance(config, dict):
+            return config
+        agent_cfg = config.get("Agent & Population", {})
+        count = 0
+        if isinstance(agent_cfg, dict):
+            count = agent_cfg.get("agent_count", 0) or 0
+        performance = config.setdefault("Performance", {})
+        if not isinstance(performance, dict):
+            return config
+        performance.setdefault("quiet_mode", True)
+        performance.setdefault("max_event_history", 5000)
+        performance.setdefault("max_neighbors_per_agent", 32)
+        performance.setdefault("agent_memory_cap", 250)
+        if count >= 500:
+            performance.setdefault("ui_refresh_every_n_turns", 2)
+            performance.setdefault("draw_every_n_turns", 2)
+            performance.setdefault("agent_table_every_n_turns", 10)
+        else:
+            performance.setdefault("ui_refresh_every_n_turns", 1)
+            performance.setdefault("draw_every_n_turns", 1)
+            performance.setdefault("agent_table_every_n_turns", 5)
+        return config
+
     def reset(self, active_config=None):
         self.stop()
         if self.world is not None and not self.final_reported:
@@ -795,6 +821,19 @@ class SimulationWindow:
                 )
 
         # Pass the config dictionary to World if supported by your constructor
+        active_config = self._apply_scale_performance_defaults(active_config)
+        agent_cfg = (active_config or {}).get("Agent & Population", {}) if isinstance(active_config, dict) else {}
+        agent_count = agent_cfg.get("agent_count", "?") if isinstance(agent_cfg, dict) else "?"
+        world_cfg = (active_config or {}).get("World Settings", {}) if isinstance(active_config, dict) else {}
+        rows = world_cfg.get("rows", "?") if isinstance(world_cfg, dict) else "?"
+        cols = world_cfg.get("cols", "?") if isinstance(world_cfg, dict) else "?"
+        self._show_canvas_message(
+            "Building world…",
+            "{} agents on a {}×{} map. Large presets can take ~20s.".format(
+                agent_count, rows, cols
+            ),
+        )
+
         self.world = World(config=active_config)
         # Reset visibility of config button if it was shown
         if hasattr(self, 'config_button'):
@@ -802,6 +841,10 @@ class SimulationWindow:
             # Ensure toolbar stays clean
             self.root.update_idletasks()
 
+        self._show_canvas_message(
+            "Spawning agents…",
+            "Placing {} agents and assigning starting jobs/homes.".format(agent_count),
+        )
         self.population = Population(world_obj=self.world)
         self._apply_time_controls(show_error=False)
         self.buildings = [
@@ -914,8 +957,9 @@ class SimulationWindow:
             self.stop()
             self._report_finished()
             return
-        print("Turn {}:".format(self.world.turnNo + 1))
-        before = self._event_counts()
+        if not quiet_mode_enabled(self.world):
+            print("Turn {}:".format(self.world.turnNo + 1))
+        before = self._event_generations()
         configured_step_days = self.world.time_step_days
         if self.world.duration_days is not None:
             self.world.time_step_days = min(
@@ -924,11 +968,25 @@ class SimulationWindow:
             )
         self.population.step_agents(self.world)
         self.world.time_step_days = configured_step_days
-        print()
+        if not quiet_mode_enabled(self.world):
+            print()
         self._log_new_events(before)
         self._record_history()
-        self.refresh_panels()
-        self.draw()
+        turn = self.world.turnNo
+        ui_every = max(1, int(performance_setting(self.world, "ui_refresh_every_n_turns", 1) or 1))
+        draw_every = max(1, int(performance_setting(self.world, "draw_every_n_turns", 1) or 1))
+        table_every = max(1, int(performance_setting(
+            self.world, "agent_table_every_n_turns", 5) or 5))
+        refresh_ui = (turn % ui_every == 0) or self._finished() or not self.running
+        refresh_draw = (turn % draw_every == 0) or self._finished() or not self.running
+        refresh_table = (turn % table_every == 0) or self._finished() or not self.running
+        if refresh_ui:
+            self.refresh_panels(refresh_agent_table=refresh_table)
+        elif refresh_table:
+            self.refresh_agent_table()
+            self.refresh_agent_detail()
+        if refresh_draw:
+            self.draw()
         if hasattr(self, "guide"):
             note = self.guide.on_turn()
             if note:
@@ -1033,13 +1091,15 @@ class SimulationWindow:
         "birth_events", "money_transfer_events", "house_events", "hospital_events","migration_events",
     )
  
-    def _event_counts(self):
-        return {name: len(getattr(self.world, name)) for name in self.EVENT_LISTS}
+    def _event_generations(self):
+        generation = getattr(self.world, "event_generation", {})
+        return {name: generation.get(name, len(getattr(self.world, name, [])))
+                for name in self.EVENT_LISTS}
  
     def _log_new_events(self, before):
         """Turn the events added during the last turn into coloured log lines."""
         def new(name):
-            return getattr(self.world, name)[before[name]:]
+            return self.world.events_since(name, before.get(name, 0))
 
         if quiet_mode_enabled(self.world):
             labels = (
@@ -1139,7 +1199,7 @@ class SimulationWindow:
         self.history["health"].append(stats["health"])
         self.history["wealth"].append(stats["wealth"])
  
-    def refresh_panels(self):
+    def refresh_panels(self, refresh_agent_table=True):
         s = self._stats()
         values = {
             "pop": "{} / {}".format(s["n"], len(self.population.all_agents)),
@@ -1155,12 +1215,17 @@ class SimulationWindow:
             self.world.turnNo, s["n"], "  ·  FINISHED" if self.final_reported else ""))
         self.draw_sparklines()
         self.refresh_region_table()
-        self.refresh_agent_table()
+        if refresh_agent_table:
+            self.refresh_agent_table()
         self.refresh_agent_detail()
  
     def draw_sparklines(self):
+        history_cap = 200
         for key, (spark, color) in self.sparks.items():
             data = self.history.get(key, [])
+            if len(data) > history_cap:
+                data = data[-history_cap:]
+                self.history[key] = data
             spark.delete("all")
             w, h = max(spark.winfo_width(), 50), max(spark.winfo_height(), 20)
             if len(data) < 2:
@@ -1390,8 +1455,42 @@ class SimulationWindow:
         self.hover_label.configure(text=text)
  
     # ---------------------------------------------------------- 7. drawing
+    def _show_canvas_message(self, title, detail=None):
+        """Paint a status message so long resets never look like a blank window."""
+        if not hasattr(self, "canvas") or self.canvas is None:
+            return
+        try:
+            if not self.canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        canvas = self.canvas
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 100)
+        height = max(canvas.winfo_height(), 100)
+        canvas.create_rectangle(0, 0, width, height, fill=BG, outline="")
+        canvas.create_text(
+            width / 2, height / 2 - 12, text=title,
+            fill=TEXT, font=(FONT, 16, "bold"),
+        )
+        if detail:
+            canvas.create_text(
+                width / 2, height / 2 + 16, text=detail,
+                fill=MUTED, font=(FONT, 11),
+            )
+        # update_idletasks only — full update() re-enters event handlers and can
+        # destroy widgets mid-construction (e.g. the config dialog canvas).
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+
     def draw(self):
         if self.world is None:
+            self._show_canvas_message(
+                "No simulation loaded",
+                "Open Config, pick a preset, then Start Simulation.",
+            )
             return
         if self.view == "wealth":
             self._draw_wealth_chart()
@@ -1527,7 +1626,11 @@ class SimulationWindow:
     def open_config_and_reset(self):
         """Stops the run, displays parameter dialog, and resets simulation with chosen values."""
         self.stop()
-        
+        self._show_canvas_message(
+            "Opening configuration…",
+            "Choose a preset, then Start Simulation.",
+        )
+
         # Use current_config if it exists, otherwise load default.json
         if self.current_config is None:
             try:
@@ -1538,12 +1641,25 @@ class SimulationWindow:
         else:
             base_config = self.current_config
 
-        dialog = ConfigDialog(self.root, base_config)
+        try:
+            dialog = ConfigDialog(self.root, base_config)
+        except tk.TclError as error:
+            self._log("Could not open configuration dialog: {}".format(error))
+            self._show_canvas_message(
+                "Configuration failed to open",
+                "Click Config in the toolbar to try again.",
+            )
+            return
         self.root.wait_window(dialog)
-        
-        if dialog.result:
+
+        if getattr(dialog, "result", None):
             self.current_config = dialog.result
             self.reset(active_config=self.current_config)
+        else:
+            self._show_canvas_message(
+                "No simulation loaded",
+                "Open Config, pick a preset, then Start Simulation.",
+            )
  
  
 def launch():
