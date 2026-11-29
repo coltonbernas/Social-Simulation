@@ -1,17 +1,17 @@
 import random
 
 try:
-    from .simulation_log import simulation_log, quiet_mode_enabled
+    from .simulation_log import simulation_log, quiet_mode_enabled, performance_setting
 except ImportError:
     try:
-        from pythonFiles.simulation_log import simulation_log, quiet_mode_enabled
+        from pythonFiles.simulation_log import simulation_log, quiet_mode_enabled, performance_setting
     except ImportError:
-        from simulation_log import simulation_log, quiet_mode_enabled
+        from simulation_log import simulation_log, quiet_mode_enabled, performance_setting
 
 try:
     from .agent import Agent
     from .migration import process_migration
-    from .spatial import nearby_agent_pairs
+    from .spatial import nearby_agent_neighbor_map
     from .config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
     from .disease import (
         activate_pending_infections, combine_parent_immune_systems,
@@ -21,7 +21,7 @@ except ImportError:
     try:
         from pythonFiles.agent import Agent
         from pythonFiles.migration import process_migration
-        from pythonFiles.spatial import nearby_agent_pairs
+        from pythonFiles.spatial import nearby_agent_neighbor_map
         from pythonFiles.config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
         from pythonFiles.disease import (
             activate_pending_infections, combine_parent_immune_systems,
@@ -30,7 +30,7 @@ except ImportError:
     except ImportError:
         from agent import Agent
         from migration import process_migration
-        from spatial import nearby_agent_pairs
+        from spatial import nearby_agent_neighbor_map
         from config import agent_count, building_names, grocery_food_cost, grocery_hunger_threshold
         from disease import (
             activate_pending_infections, combine_parent_immune_systems,
@@ -133,6 +133,7 @@ class Population:
             )[0]
             location, building_type = selected
             world_obj.building_jobs[location].add(agent.id)
+            world_obj.sync_open_job(location)
             agent.job = world_obj.job_name(building_type)
             agent.employed_at = location
 
@@ -178,6 +179,7 @@ class Population:
             for agent in group:
                 agent.house = location
                 world_obj.houses[location].add(agent.id)
+                world_obj.register_house_resident(location, agent.id)
 
     def birth(self, world_obj):
         """Create and add a newborn agent whose age is exactly 0."""
@@ -235,7 +237,7 @@ class Population:
         world_obj.agent_lookup[newborn.id] = newborn
         first_parent.children_ids.add(newborn.id)
         second_parent.children_ids.add(newborn.id)
-        world_obj.birth_events.append({
+        world_obj.record_event("birth_events", {
             "turn": world_obj.turnNo + 1,
             "agent_id": newborn.id,
             "parent_ids": (first_parent.id, second_parent.id),
@@ -263,11 +265,15 @@ class Population:
     def share_information(self, first, second, world_obj):
         """Record an in-sight interaction and exchange known empty locations."""
         turn = world_obj.turnNo + 1
-        first_locations = tuple(sorted(first.known_empty))
-        second_locations = tuple(sorted(second.known_empty))
+        # Cap shared payloads so dense social contact does not copy huge memory sets.
+        share_limit = performance_setting(world_obj, "agent_memory_cap", 250)
+        if not isinstance(share_limit, int) or isinstance(share_limit, bool) or share_limit <= 0:
+            share_limit = 250
+        first_locations = tuple(sorted(first.known_empty)[:share_limit])
+        second_locations = tuple(sorted(second.known_empty)[:share_limit])
 
-        first.receive_message(second_locations)
-        second.receive_message(first_locations)
+        first.receive_message(second_locations, world_obj)
+        second.receive_message(first_locations, world_obj)
 
         first_last_interaction = first.interaction_last_turn.get(second.id)
         second_last_interaction = second.interaction_last_turn.get(first.id)
@@ -295,24 +301,23 @@ class Population:
         first.interaction_last_turn[second.id] = turn
         second.interaction_last_turn[first.id] = turn
 
-        world_obj.communication_events.extend((
-            {
-                "turn": turn,
-                "sender_id": first.id,
-                "receiver_id": second.id,
-                "sender_name": first.name,
-                "receiver_name": second.name,
-                "empty_locations": first_locations,
-            },
-            {
-                "turn": turn,
-                "sender_id": second.id,
-                "receiver_id": first.id,
-                "sender_name": second.name,
-                "receiver_name": first.name,
-                "empty_locations": second_locations,
-            },
-        ))
+        # Store counts only — full coordinate payloads dominate RAM at scale.
+        world_obj.record_event("communication_events", {
+            "turn": turn,
+            "sender_id": first.id,
+            "receiver_id": second.id,
+            "sender_name": first.name,
+            "receiver_name": second.name,
+            "empty_location_count": len(first_locations),
+        })
+        world_obj.record_event("communication_events", {
+            "turn": turn,
+            "sender_id": second.id,
+            "receiver_id": first.id,
+            "sender_name": second.name,
+            "receiver_name": first.name,
+            "empty_location_count": len(second_locations),
+        })
         simulation_log(world_obj, "{} interacted with {} (relationship: {} points; {}). They exchanged {} and {} known empty location(s).".format(
             first.name, second.name, relationship_points, relationship_stage,
             len(first_locations), len(second_locations)
@@ -363,7 +368,7 @@ class Population:
             "stage": stage,
             "stage_changed": stage != old_stage,
         }
-        world_obj.relationship_events.append(event)
+        world_obj.record_event("relationship_events", event)
         if event["stage_changed"]:
             simulation_log(world_obj, "{} and {} are now {} ({} relationship points).".format(
                 first.name, second.name, stage, points
@@ -441,7 +446,7 @@ class Population:
             "giver_wealth": giver.wealth,
             "receiver_wealth": receiver.wealth,
         }
-        world_obj.money_transfer_events.append(event)
+        world_obj.record_event("money_transfer_events", event)
         simulation_log(world_obj, "{} transferred ${:,} to {} ({}). Wealth is now ${:,} and ${:,}.".format(
             giver.name, amount, receiver.name, reason,
             giver.wealth, receiver.wealth
@@ -476,23 +481,28 @@ class Population:
         for agent in self.agents:
             agent.move(world_obj)
 
-        current_sightings = {agent.id: set() for agent in self.agents}
-        for first, second in nearby_agent_pairs(self.agents):
-            current_sightings[first.id].add(second.id)
-            current_sightings[second.id].add(first.id)
-            newly_visible = (
-                second.id not in first.visible_agent_ids
-                and first.id not in second.visible_agent_ids
-            )
-            if newly_visible:
-                self.share_information(first, second, world_obj)
+        max_neighbors = performance_setting(world_obj, "max_neighbors_per_agent", 32)
+        current_sightings = nearby_agent_neighbor_map(
+            self.agents, max_neighbors=max_neighbors
+        )
+        agents_by_id = {agent.id: agent for agent in self.agents}
+        for first in self.agents:
+            for second_id in sorted(
+                    sid for sid in current_sightings[first.id] if sid > first.id):
+                second = agents_by_id[second_id]
+                newly_visible = (
+                    second.id not in first.visible_agent_ids
+                    and first.id not in second.visible_agent_ids
+                )
+                if newly_visible:
+                    self.share_information(first, second, world_obj)
 
         for agent in self.agents:
             agent.visible_agent_ids = current_sightings[agent.id]
         self._process_marriages(world_obj)
         self._process_births(world_obj)
         process_migration(self, world_obj)
-        process_disease_turn(self.agents, world_obj)
+        process_disease_turn(self.agents, world_obj, neighbors=current_sightings)
         for agent in list(self.agents):
             if agent.health <= 0:
                 self._remove_agent(agent, world_obj, "zero health")
@@ -511,6 +521,7 @@ class Population:
     def _support_young_children(self, world_obj):
         """Transfer grocery money when young children are hungry and parents can cover it."""
         turn = world_obj.turnNo + 1
+        agents_by_id = {agent.id: agent for agent in self.agents}
         for child in self.agents:
             threshold = child._get_cfg_val(world_obj, "Grocery & Needs",
                                            "grocery_hunger_threshold", grocery_hunger_threshold)
@@ -518,7 +529,11 @@ class Population:
                     or child.age >= 15 or child.hunger >= threshold):
                 continue
             shortfall = max(0, world_obj.food_cost(child.region) - child.wealth)
-            parents = [parent for parent in self.agents if parent.id in child.parent_ids]
+            parents = [
+                agents_by_id[parent_id]
+                for parent_id in child.parent_ids
+                if parent_id in agents_by_id
+            ]
             if shortfall == 0 or sum(parent.wealth for parent in parents) < shortfall:
                 continue
             for parent in sorted(parents, key=lambda item: item.id):
@@ -596,7 +611,7 @@ class Population:
                 remaining_cost -= amount
 
             first.marital_status = second.marital_status = "married"
-            world_obj.relationship_events.append({
+            world_obj.record_event("relationship_events", {
                 "turn": turn,
                 "first_id": first.id,
                 "second_id": second.id,
@@ -620,15 +635,12 @@ class Population:
                 agent.employed_at, agent, reason="died from {}".format(cause)
             )
         if agent.dating_partner_id is not None:
-            former_partner = next(
-                (other for other in self.agents
-                 if other.id == agent.dating_partner_id and other.id != agent.id),
-                None,
-            )
-            if former_partner is not None:
+            former_partner = world_obj.agent_lookup.get(agent.dating_partner_id)
+            if (former_partner is not None and former_partner is not agent
+                    and former_partner in self.agents):
                 former_partner.dating_partner_id = None
                 former_partner.dating_since_turn = None
-                world_obj.relationship_events.append({
+                world_obj.record_event("relationship_events", {
                     "turn": world_obj.turnNo + 1,
                     "first_id": agent.id,
                     "second_id": former_partner.id,
@@ -679,7 +691,9 @@ class Population:
                 )
         else:
             world_obj.agent_grid[agent.pos_x][agent.pos_y] = 0
-        world_obj.death_events.append({
+        if agent.house is not None:
+            world_obj.unregister_house_resident(agent.house, agent.id)
+        world_obj.record_event("death_events", {
             "turn": world_obj.turnNo + 1,
             "agent_id": agent.id,
             "age": agent.age,
@@ -710,7 +724,7 @@ class Population:
             print("Average health: {:.1f}; average wealth: ${:,.0f}".format(
                 average_health, average_wealth
             ))
-            print("Wealth Gini coefficient: {}".format(self.wealth_gini()))
+            print("Wealth Gini coefficient: {}".format(self.wealth_gini_coefficient()))
             return
 
         print("\n" + "=" * 58)

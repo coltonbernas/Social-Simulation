@@ -234,7 +234,7 @@ def _record_infection(world_obj, agent, disease_id, source_id=None, source=None)
         event["source"] = source or "natural"
     else:
         event["source_id"] = source_id
-    world_obj.disease_events.append(event)
+    world_obj.record_event("disease_events", event)
 
 
 def introduce_disease(agent, disease_id, world_obj):
@@ -250,10 +250,19 @@ def introduce_disease(agent, disease_id, world_obj):
     return True
 
 
-def _contact_neighbors(agents):
+def _contact_neighbors(agents, world_obj=None, max_neighbors=None):
     neighbors = {agent.id: set() for agent in agents}
     ordered = sorted(agents, key=lambda item: item.id)
-    for first, second in nearby_agent_pairs(ordered):
+    if max_neighbors is None and world_obj is not None:
+        try:
+            from .simulation_log import performance_setting
+        except ImportError:
+            try:
+                from pythonFiles.simulation_log import performance_setting
+            except ImportError:
+                from simulation_log import performance_setting
+        max_neighbors = performance_setting(world_obj, "max_neighbors_per_agent", 32)
+    for first, second in nearby_agent_pairs(ordered, max_neighbors=max_neighbors):
         neighbors[first.id].add(second.id)
         neighbors[second.id].add(first.id)
     return neighbors
@@ -414,10 +423,11 @@ def _repair_immune_systems(agents, world_obj, days_elapsed=1.0):
 
 
 
-def process_disease_turn(agents, world_obj):
+def process_disease_turn(agents, world_obj, neighbors=None):
     """Resolve contact, introductions, and immune repair in a stable order."""
     ordered = sorted(agents, key=lambda item: item.id)
-    neighbors = _contact_neighbors(ordered)
+    if neighbors is None:
+        neighbors = _contact_neighbors(ordered, world_obj=world_obj)
     _spread_diseases(ordered, world_obj, neighbors)
     _introduce_community_cases(ordered, world_obj)
     days_elapsed = getattr(world_obj, "time_step_days", 1.0) if world_obj is not None else 1.0

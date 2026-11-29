@@ -1,7 +1,13 @@
 {
     "start_with_predefined_positions": false,
   "Performance": {
-    "quiet_mode": true
+    "quiet_mode": true,
+    "max_event_history": 5000,
+    "ui_refresh_every_n_turns": 1,
+    "draw_every_n_turns": 1,
+    "agent_table_every_n_turns": 5,
+    "max_neighbors_per_agent": 32,
+    "agent_memory_cap": 250
   },
   "World Settings": {
     "rows": 20,
