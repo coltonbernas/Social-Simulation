@@ -730,9 +730,8 @@ class SimulationWindow:
                 return
 
             self.selected_id = agent.id
-            self.tree.selection_set(str(agent.id))
-            self.tree.see(str(agent.id))
             self.refresh_agent_table()
+            self.tree.see(str(agent.id))
             self.refresh_agent_detail()
             self.draw()
             self._log(
