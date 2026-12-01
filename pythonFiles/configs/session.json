@@ -25,6 +25,8 @@
         "disease_chance_per_turn": 0.0,
         "hospitalization_health_threshold": 25,
         "hospital_disease_damage_reduction": 0.25,
+        "vaccine_distrust_threshold": 0.5,
+        "vaccine_research_rate": 0.0001,
         "disease_health_damage_per_year": {
             "common_cold": 2,
             "covid_19": 4,

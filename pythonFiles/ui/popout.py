@@ -84,6 +84,17 @@ def agent_status(agent):
         return "Employed"
     return "Unemployed"
 
+
+def agent_group_status(agents):
+    """Show the highest-priority status among agents sharing one map cell."""
+    priority = (
+        "Hospitalized", "Sick", "Hungry", "In school", "Employed",
+        "Unemployed",
+    )
+    statuses = {agent_status(agent) for agent in agents}
+    return next(status for status in priority if status in statuses)
+
+
 class SimulationWindow:
     def __init__(self, root):
         self.root = root
@@ -1561,7 +1572,7 @@ class SimulationWindow:
                                    cx + radius * 2.2, cy + radius * 2.2,
                                    outline=ACCENT, width=2, dash=(3, 3))
             canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
-                               fill=STATUS_COLORS[agent_status(group[0])],
+                               fill=STATUS_COLORS[agent_group_status(group)],
                                outline="#ffffff" if is_selected else BG, width=2)
             if len(group) > 1:
                 canvas.create_text(cx + radius, cy - radius, text=str(len(group)),

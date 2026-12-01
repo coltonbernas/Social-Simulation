@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from pythonFiles import agent as agent_module
 from pythonFiles import disease
+from pythonFiles import population as population_module
 from pythonFiles.disease import (
     Disease,
     contagiousness_from_r0,
@@ -104,11 +106,178 @@ class DiseaseContagiousnessTests(unittest.TestCase):
 
         self.assertEqual(disease_health_damage(agent, world), 3)
 
+    def test_vaccine_halves_damage_only_for_protected_days(self):
+        agent = SimpleNamespace(
+            diseases={"covid_19"},
+            hospitalized_at=None,
+            vaccination_expiry={"covid_19": 365},
+        )
+        world = SimpleNamespace(
+            config={
+                "Health & Disease": {
+                    "disease_health_damage_per_year": {"covid_19": 4},
+                }
+            },
+            elapsed_days=0,
+            time_step_days=365.25,
+        )
+
+        self.assertAlmostEqual(
+            disease_health_damage(agent, world),
+            4 * (365.25 - 365 * disease.VACCINE_SEVERITY_REDUCTION) / 365.25,
+        )
+
+    def test_vaccine_speeds_repair_until_expiry(self):
+        initial_immune_system = "0" * disease.IMMUNE_SYSTEM_LENGTH
+        vaccinated = SimpleNamespace(
+            id=1,
+            diseases={"covid_19"},
+            pending_diseases=set(),
+            disease_info={},
+            immune_system=initial_immune_system,
+            vaccination_expiry={"covid_19": 3},
+        )
+        unvaccinated = SimpleNamespace(
+            id=2,
+            diseases={"covid_19"},
+            pending_diseases=set(),
+            disease_info={},
+            immune_system=initial_immune_system,
+            vaccination_expiry={},
+        )
+        world = SimpleNamespace(elapsed_days=0)
+
+        disease._repair_immune_systems(
+            [vaccinated, unvaccinated], world, days_elapsed=4
+        )
+
+        self.assertEqual(
+            vaccinated.disease_info["covid_19"]["repair_progress"], 0.5
+        )
+        self.assertEqual(
+            unvaccinated.disease_info["covid_19"]["repair_progress"], 0.0
+        )
+        self.assertNotEqual(vaccinated.immune_system, initial_immune_system)
+        self.assertNotEqual(unvaccinated.immune_system, initial_immune_system)
+
+    def test_co_infections_share_repair_progress_fairly(self):
+        agent = SimpleNamespace(
+            id=1,
+            diseases={"covid_19", "polio"},
+            pending_diseases=set(),
+            disease_info={},
+            immune_system="0" * disease.IMMUNE_SYSTEM_LENGTH,
+            vaccination_expiry={},
+        )
+        world = SimpleNamespace(elapsed_days=0)
+
+        for _ in range(4):
+            disease._repair_immune_systems([agent], world, days_elapsed=1)
+            world.elapsed_days += 1
+
+        self.assertAlmostEqual(
+            agent.disease_info["covid_19"]["repair_progress"], 0.5
+        )
+        self.assertAlmostEqual(
+            agent.disease_info["polio"]["repair_progress"], 0.5
+        )
+
+    def test_vaccine_blocks_contact_spread_only_before_day_expiry(self):
+        source = SimpleNamespace(
+            id=1,
+            health=100,
+            diseases={"covid_19"},
+            pending_diseases=set(),
+            immune_system="0" * disease.IMMUNE_SYSTEM_LENGTH,
+            vaccination_expiry={},
+        )
+        target = SimpleNamespace(
+            id=2,
+            health=100,
+            diseases=set(),
+            pending_diseases=set(),
+            immune_system="0" * disease.IMMUNE_SYSTEM_LENGTH,
+            vaccination_expiry={"covid_19": 365},
+        )
+        world = SimpleNamespace(
+            turnNo=0,
+            elapsed_days=0,
+            record_event=lambda *_args: None,
+        )
+
+        with patch.object(disease, "simulation_log"):
+            with patch.object(disease.random, "random", return_value=0):
+                disease._spread_diseases(
+                    [source, target], world, {1: {2}, 2: {1}}
+                )
+                self.assertFalse(target.pending_diseases)
+
+                world.elapsed_days = 365
+                disease._spread_diseases(
+                    [source, target], world, {1: {2}, 2: {1}}
+                )
+
+        self.assertEqual(target.pending_diseases, {"covid_19"})
+
+    def test_hospital_vaccination_expiry_uses_elapsed_days(self):
+        agent = SimpleNamespace(
+            id=1,
+            distrust=0.7,
+            diseases=set(),
+            pending_diseases=set(),
+            vaccination_expiry={},
+        )
+        refused_agent = SimpleNamespace(
+            id=2,
+            distrust=0.9,
+            diseases=set(),
+            pending_diseases=set(),
+            vaccination_expiry={},
+        )
+        world = SimpleNamespace(
+            available_vaccines={"covid_19"},
+            elapsed_days=50,
+            config={
+                "Health & Disease": {"vaccine_distrust_threshold": 0.8}
+            },
+        )
+
+        with patch.object(agent_module, "simulation_log"):
+            agent_module.Agent.try_vaccinate(agent, world)
+            agent_module.Agent.try_vaccinate(refused_agent, world)
+
+        self.assertEqual(agent.vaccination_expiry["covid_19"], 415)
+        self.assertFalse(refused_agent.vaccination_expiry)
+
+    def test_vaccine_research_rate_uses_health_config(self):
+        population = population_module.Population.__new__(
+            population_module.Population
+        )
+        population.agents = [
+            SimpleNamespace(
+                job="Hospital job",
+                hospitalized_at=None,
+                diseases=set(),
+                intelligence=100,
+            )
+        ]
+        world = SimpleNamespace(
+            config={"Health & Disease": {"vaccine_research_rate": 0.001}},
+            vaccine_progress={"covid_19": 0},
+            available_vaccines=set(),
+        )
+
+        with patch.object(population_module, "simulation_log"):
+            population._update_vaccine_research(world)
+
+        self.assertAlmostEqual(world.vaccine_progress["covid_19"], 0.1)
+
     def test_infection_damage_is_captured_before_immune_repair(self):
         agent = SimpleNamespace(
             id=1,
             pos_x=0,
             pos_y=0,
+            immune_system="0" * disease.IMMUNE_SYSTEM_LENGTH,
             diseases={"covid_19"},
             pending_diseases=set(),
             hospitalized_at=None,
@@ -139,6 +308,40 @@ class DiseaseContagiousnessTests(unittest.TestCase):
 
         self.assertEqual(damage[agent.id], 4)
         self.assertFalse(agent.diseases)
+
+    def test_matching_immune_system_prevents_sickness_and_damage(self):
+        pattern = disease.DISEASES["covid_19"].pattern
+        agent = SimpleNamespace(
+            id=1,
+            pos_x=0,
+            pos_y=0,
+            health=100,
+            immune_system=pattern + ("0" * (disease.IMMUNE_SYSTEM_LENGTH - len(pattern))),
+            diseases={"covid_19"},
+            pending_diseases={"covid_19"},
+            disease_info={"covid_19": {"active_days": 0.0}},
+            vaccination_expiry={},
+            hospitalized_at=None,
+        )
+        world = SimpleNamespace(
+            config={
+                "Health & Disease": {
+                    "community_case_chance_per_turn": 0,
+                    "disease_health_damage_per_year": {"covid_19": 4},
+                }
+            },
+            elapsed_days=0,
+            time_step_days=365.25,
+        )
+
+        with patch.object(disease, "simulation_log"):
+            damage = process_disease_turn(
+                [agent], world, neighbors={agent.id: set()}
+            )
+
+        self.assertFalse(agent.diseases)
+        self.assertFalse(agent.pending_diseases)
+        self.assertEqual(damage[agent.id], 0)
 
     def test_hospitalization_requires_active_infection_and_low_health(self):
         world = SimpleNamespace(config={

@@ -20,6 +20,8 @@ except ImportError:
 IMMUNE_SYSTEM_LENGTH = 50
 DISEASES_DIR = Path(__file__).resolve().parent / "diseases"
 DAYS_PER_YEAR = 365.25
+VACCINE_DURATION_DAYS = 365.0
+VACCINE_SEVERITY_REDUCTION = 0.5
 
 
 def contagiousness_from_r0(r0_estimate):
@@ -226,6 +228,20 @@ def is_immune(immune_system, disease_id):
     return not find_best_match(immune_system, disease.pattern)[1]
 
 
+def vaccine_is_active(agent, disease_id, world_obj):
+    if world_obj is None:
+        return False
+    expiry_day = getattr(agent, "vaccination_expiry", {}).get(disease_id, 0.0)
+    return expiry_day > getattr(world_obj, "elapsed_days", 0.0)
+
+
+def _vaccine_protected_days(agent, disease_id, world_obj, start_day, days_elapsed):
+    if world_obj is None or days_elapsed <= 0:
+        return 0.0
+    expiry_day = getattr(agent, "vaccination_expiry", {}).get(disease_id, 0.0)
+    return max(0.0, min(start_day + days_elapsed, expiry_day) - start_day)
+
+
 def disease_name(disease_id):
     return DISEASES[disease_id].name
 
@@ -241,9 +257,32 @@ def disease_progress(immune_system, disease_id):
     return len(mismatches), len(disease.pattern)
 
 
-def activate_pending_infections(agents):
+def _clear_immune_infections(agent, world_obj):
+    for disease_id in DISEASE_ORDER:
+        if disease_id in agent.diseases and is_immune(
+                agent.immune_system, disease_id):
+            agent.diseases.remove(disease_id)
+            simulation_log(
+                world_obj,
+                "Agent {} recovered from {} because their immune system matches it.".format(
+                    agent.id, DISEASES[disease_id].name
+                ),
+            )
+        if disease_id in agent.pending_diseases and is_immune(
+                agent.immune_system, disease_id):
+            agent.pending_diseases.remove(disease_id)
+            simulation_log(
+                world_obj,
+                "Agent {}'s pending infection of {} was cleared by immunity.".format(
+                    agent.id, DISEASES[disease_id].name
+                ),
+            )
+
+
+def activate_pending_infections(agents, world_obj=None):
     """Make prior-turn exposures active before agents move this turn."""
     for agent in sorted(agents, key=lambda item: item.id):
+        _clear_immune_infections(agent, world_obj)
         for disease_id in DISEASE_ORDER:
             if disease_id not in agent.pending_diseases:
                 continue
@@ -344,9 +383,7 @@ def _spread_diseases(agents, world_obj, neighbors):
                     target = agents_by_id[target_id]
                     if is_immune(target.immune_system, disease_id):
                         continue
-                    # Vaccine protection check
-                    expiry = target.vaccination_expiry.get(disease_id, 0)
-                    if expiry > world_obj.turnNo:
+                    if vaccine_is_active(target, disease_id, world_obj):
                         continue
                     if random.random() < disease.contagiousness:
                         exposed.add(target_id)
@@ -361,102 +398,129 @@ def _spread_diseases(agents, world_obj, neighbors):
 
 def _repair_immune_systems(agents, world_obj, days_elapsed=1.0):
     for agent in sorted(agents, key=lambda item: item.id):
-        disease_id = next((d for d in DISEASE_ORDER if d in agent.diseases), None)
-
-        if disease_id is None:
-            # Clear info for agents who aren't sick and don't have pending infections
+        _clear_immune_infections(agent, world_obj)
+        active_diseases = [
+            disease_id for disease_id in DISEASE_ORDER
+            if disease_id in agent.diseases
+        ]
+        if not active_diseases:
             if not agent.pending_diseases:
                 agent.disease_info.clear()
-            continue  # Agent isn't sick, skip to next agent
+            continue
 
         if not hasattr(agent, "disease_info"):
             agent.disease_info = {}
-        if disease_id not in agent.disease_info:
-            agent.disease_info[disease_id] = {
-                "active_days": 0.0,
-                "repair_progress": 0.0,
-                "is_vaccinated": False,
+
+        eligible_days_by_disease = {}
+        eligible_start_offset_by_disease = {}
+        protected_days_by_disease = {}
+        for disease_id in active_diseases:
+            if disease_id not in agent.disease_info:
+                agent.disease_info[disease_id] = {
+                    "active_days": 0.0,
+                    "repair_progress": 0.0,
+                    "is_vaccinated": False,
+                }
+
+            info = agent.disease_info[disease_id]
+            previous_active_days = info.get("active_days", 0.0)
+            active_days = previous_active_days + max(0.0, days_elapsed)
+            info["active_days"] = active_days
+            eligible_days = max(0.0, active_days - 2.0) - max(
+                0.0, previous_active_days - 2.0
+            )
+            eligible_days_by_disease[disease_id] = eligible_days
+            eligible_start_offset = max(0.0, 2.0 - previous_active_days)
+            eligible_start_offset_by_disease[disease_id] = (
+                eligible_start_offset
+            )
+            eligible_start_day = (
+                getattr(world_obj, "elapsed_days", 0.0) + eligible_start_offset
+            )
+            protected_days_by_disease[disease_id] = _vaccine_protected_days(
+                agent, disease_id, world_obj, eligible_start_day, eligible_days
+            )
+
+        eligible_diseases = [
+            disease_id for disease_id in active_diseases
+            if eligible_days_by_disease[disease_id] > 0
+        ]
+        if eligible_diseases:
+            eligible_boundaries = sorted({
+                eligible_start_offset_by_disease[disease_id]
+                for disease_id in eligible_diseases
+            })
+            shared_repair_by_disease = {
+                disease_id: 0.0 for disease_id in eligible_diseases
             }
+            for boundary_index, interval_start in enumerate(eligible_boundaries):
+                interval_end = (
+                    eligible_boundaries[boundary_index + 1]
+                    if boundary_index + 1 < len(eligible_boundaries)
+                    else max(0.0, days_elapsed)
+                )
+                interval_days = max(0.0, interval_end - interval_start)
+                interval_diseases = [
+                    disease_id for disease_id in eligible_diseases
+                    if eligible_start_offset_by_disease[disease_id]
+                    <= interval_start
+                ]
+                if not interval_diseases:
+                    continue
+                repair_per_disease = (
+                    interval_days * 0.5 / len(interval_diseases)
+                )
+                for disease_id in interval_diseases:
+                    shared_repair_by_disease[disease_id] += (
+                        repair_per_disease
+                    )
 
-        info = agent.disease_info[disease_id]
-        previous_active_days = info.get("active_days", 0.0)
-        active_days = previous_active_days + max(0.0, days_elapsed)
-        info["active_days"] = active_days
-        # The first two days are an incubation/response delay. After that,
-        # ordinary repair accrues at half a bit per day, regardless of location.
-        eligible_days = max(0.0, active_days - 2.0) - max(
-            0.0, previous_active_days - 2.0
-        )
-        repair_rate = 0.5
-        repair_budget = info.get("repair_progress", 0.0) + eligible_days * repair_rate
+            for disease_id in eligible_diseases:
+                info = agent.disease_info[disease_id]
+                info["repair_progress"] = info.get("repair_progress", 0.0) + (
+                    shared_repair_by_disease[disease_id]
+                    + protected_days_by_disease[disease_id] * 0.5
+                )
 
-        while repair_budget >= 1.0 and (agent.diseases or agent.pending_diseases):
-            # Check all current diseases to see if any have been cured by repairs for others
-            recovered = [d for d in agent.diseases if is_immune(agent.immune_system, d)]
-            for d in recovered:
-                agent.diseases.remove(d)
-                simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
-            
-            # Also check pending diseases
-            recovered_pending = [d for d in agent.pending_diseases if is_immune(agent.immune_system, d)]
-            for d in recovered_pending:
-                agent.pending_diseases.remove(d)
-                simulation_log(world_obj, "Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, DISEASES[d].name))
-
-            if not agent.diseases and not agent.pending_diseases:
-                break
-            
-            # Pick a disease to work on (diseases first, then pending)
-            disease_id = next((d for d in DISEASE_ORDER if d in agent.diseases), None)
-            if disease_id is None:
-                disease_id = next((d for d in DISEASE_ORDER if d in agent.pending_diseases), None)
-            
-            if disease_id is None:
-                break
-                
-            disease = DISEASES[disease_id]
-            
-            start, mismatches = find_best_match(agent.immune_system, disease.pattern)
-            if not mismatches:
-                # Should have been caught by the check above
-                if disease_id in agent.diseases:
+        for disease_id in active_diseases:
+            info = agent.disease_info[disease_id]
+            while (disease_id in agent.diseases
+                   and info.get("repair_progress", 0.0) >= 1.0):
+                disease = DISEASES[disease_id]
+                start, mismatches = find_best_match(
+                    agent.immune_system, disease.pattern
+                )
+                if not mismatches:
                     agent.diseases.remove(disease_id)
-                elif disease_id in agent.pending_diseases:
-                    agent.pending_diseases.remove(disease_id)
-                continue
-            
-            # Repair one mismatching bit
-            position = start + mismatches[0]
-            corrected = list(agent.immune_system)
-            corrected[position] = disease.pattern[mismatches[0]]
-            agent.immune_system = "".join(corrected)
-            repair_budget -= 1
-            
-            # Check if cured this one
-            if is_immune(agent.immune_system, disease_id):
-                if disease_id in agent.diseases:
-                    agent.diseases.remove(disease_id)
-                    simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, disease.name))
-                elif disease_id in agent.pending_diseases:
-                    agent.pending_diseases.remove(disease_id)
-                    simulation_log(world_obj, "Agent {}'s pending infection of {} was cleared by immunity.".format(agent.id, disease.name))
-        
-        info["repair_progress"] = repair_budget
+                    break
 
-        # Final check
-        recovered = [d for d in agent.diseases if is_immune(agent.immune_system, d)]
-        for d in recovered:
-            agent.diseases.remove(d)
-            simulation_log(world_obj, "Agent {} recovered from {}.".format(agent.id, DISEASES[d].name))
-        recovered_pending = [d for d in agent.pending_diseases if is_immune(agent.immune_system, d)]
-        for d in recovered_pending:
-            agent.pending_diseases.remove(d)
+                position = start + mismatches[0]
+                corrected = list(agent.immune_system)
+                corrected[position] = disease.pattern[mismatches[0]]
+                agent.immune_system = "".join(corrected)
+                info["repair_progress"] -= 1.0
+
+                if is_immune(agent.immune_system, disease_id):
+                    agent.diseases.remove(disease_id)
+                    simulation_log(
+                        world_obj,
+                        "Agent {} recovered from {}.".format(
+                            agent.id, disease.name
+                        ),
+                    )
+
+                _clear_immune_infections(agent, world_obj)
+
+        if not agent.diseases and not agent.pending_diseases:
+            agent.disease_info.clear()
 
 
 
 def process_disease_turn(agents, world_obj, neighbors=None):
     """Resolve contact, introductions, and immune repair in a stable order."""
     ordered = sorted(agents, key=lambda item: item.id)
+    for agent in ordered:
+        _clear_immune_infections(agent, world_obj)
     if neighbors is None:
         neighbors = _contact_neighbors(ordered, world_obj=world_obj)
     _spread_diseases(ordered, world_obj, neighbors)
@@ -524,8 +588,17 @@ def disease_health_damage(agent, world_obj=None):
             raise ValueError(
                 "Health & Disease annual disease damage values must be non-negative numbers"
             )
-        damage += amount
-    damage *= days_elapsed / DAYS_PER_YEAR
+        protected_days = _vaccine_protected_days(
+            agent,
+            disease_id,
+            world_obj,
+            getattr(world_obj, "elapsed_days", 0.0),
+            days_elapsed,
+        )
+        damage += (
+            amount * (days_elapsed - protected_days * VACCINE_SEVERITY_REDUCTION)
+            / DAYS_PER_YEAR
+        )
     if agent.hospitalized_at is not None:
         damage *= 1 - hospital_reduction
     return damage

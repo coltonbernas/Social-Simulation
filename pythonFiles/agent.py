@@ -1,3 +1,4 @@
+import math
 import random
 
 try:
@@ -17,7 +18,7 @@ try:
         grocery_food_health_restore, grocery_food_mental_restore,
         mental_health_recovery_per_turn,
         stress_mental_health_initial_drain, stress_mental_health_sustained_drain,
-        building_names,
+        building_names, job_names,
     )
 except ImportError:
     from config import (
@@ -28,18 +29,18 @@ except ImportError:
         grocery_food_health_restore, grocery_food_mental_restore,
         mental_health_recovery_per_turn,
         stress_mental_health_initial_drain, stress_mental_health_sustained_drain,
-        building_names,
+        building_names, job_names,
     )
 
 try:
     from .disease import (
         disease_health_damage, needs_hospitalization, random_immune_system,
-        disease_name, validate_immune_system,
+        disease_name, validate_immune_system, VACCINE_DURATION_DAYS,
     )
 except ImportError:
     from disease import (
         disease_health_damage, needs_hospitalization, random_immune_system,
-        disease_name, validate_immune_system,
+        disease_name, validate_immune_system, VACCINE_DURATION_DAYS,
     )
 
 
@@ -156,7 +157,7 @@ class Agent:
         self.pending_diseases = set()
         self.disease_info = {} # Maps disease_id -> {"turns_active": 0, "is_vaccinated": False}
         self.distrust = random.uniform(0, 1)
-        self.vaccination_expiry = {} # disease_id -> turn_number
+        self.vaccination_expiry = {} # disease_id -> expiry day
         self.original_immune_system = (
             original_immune_system
             if original_immune_system is not None
@@ -770,11 +771,13 @@ class Agent:
                 self.buy_house(world_obj, (self.pos_x, self.pos_y))
                 if self.house is not None:
                     return None
-            self.apply_for_job(
-                world_obj,
-                world_obj.grid[self.pos_x][self.pos_y],
-                (self.pos_x, self.pos_y),
-            )
+            building_location = (self.pos_x, self.pos_y)
+            if building_location in world_obj.building_jobs:
+                self.apply_for_job(
+                    world_obj,
+                    world_obj.grid[self.pos_x][self.pos_y],
+                    building_location,
+                )
             job_targets = [
                 location for location in world_obj.open_jobs_in_region(self.region)
                 if self.can_apply_for_type(world_obj.grid[location[0]][location[1]], world_obj)
@@ -1027,9 +1030,25 @@ class Agent:
         """Offer all available vaccines to the agent, respecting distrust."""
         if not world_obj.available_vaccines:
             return
-        
+
+        config = getattr(world_obj, "config", {})
+        disease_config = (
+            config.get("Health & Disease", {})
+            if isinstance(config, dict) else {}
+        )
+        distrust_threshold = disease_config.get(
+            "vaccine_distrust_threshold", 0.5
+        )
+        if (isinstance(distrust_threshold, bool)
+                or not isinstance(distrust_threshold, (int, float))
+                or not math.isfinite(distrust_threshold)
+                or not 0 <= distrust_threshold <= 1):
+            raise ValueError(
+                "Health & Disease vaccine_distrust_threshold must be a probability between 0 and 1"
+            )
+
         # High distrust means they reject ALL vaccines
-        if self.distrust > 0.5:
+        if self.distrust > distrust_threshold:
             return
 
         for d_id in world_obj.available_vaccines:
@@ -1037,11 +1056,12 @@ class Agent:
             if d_id in self.diseases or d_id in self.pending_diseases:
                 continue
             
-            # Vaccination lasts for 100 turns (can be adjusted)
-            expiry = world_obj.turnNo + 100
+            expiry = (
+                getattr(world_obj, "elapsed_days", 0.0) + VACCINE_DURATION_DAYS
+            )
             if self.vaccination_expiry.get(d_id, 0) < expiry:
                 self.vaccination_expiry[d_id] = expiry
-                simulation_log(world_obj, "Agent {} was vaccinated against {} (immunity until turn {}).".format(
+                simulation_log(world_obj, "Agent {} was vaccinated against {} (protection until day {:.1f}).".format(
                     self.id, disease_name(d_id), expiry
                 ))
 
@@ -1054,7 +1074,9 @@ class Agent:
         )
 
     def can_apply_for_type(self, building_type, world_obj):
-        """Unemployed agents can apply anywhere; employees can apply for higher pay."""
+        """Check workplace eligibility before comparing job pay."""
+        if building_type not in job_names:
+            return False
         if self.job is None:
             return True
         if self.job == "Hospital job":

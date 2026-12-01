@@ -40,6 +40,20 @@ def make_world():
     })
 
 
+class AgentJobEligibilityTests(unittest.TestCase):
+    def test_non_workplace_buildings_are_not_job_targets(self):
+        world = make_world()
+        agent = Agent.__new__(Agent)
+
+        for job in ("Type 1 job", None):
+            agent.job = job
+            for building_type in (3, 6, 7, 11, 12):
+                with self.subTest(job=job, building_type=building_type):
+                    self.assertFalse(
+                        agent.can_apply_for_type(building_type, world)
+                    )
+
+
 class HospitalOccupancyTests(unittest.TestCase):
     def setUp(self):
         self.world = make_world()
