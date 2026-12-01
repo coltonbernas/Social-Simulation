@@ -47,8 +47,15 @@ Disease contagiousness is a per-contact infection probability from `0` to `1`. T
 | Influenza | 1.28 | 0.22 | [Biggerstaff et al., seasonal influenza systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC4169819/) |
 | Measles | 15.0 | 0.93 | [Guerra et al., measles systematic review](https://doi.org/10.1016/S1473-3099(17)30307-9); midpoint of the commonly cited 12-18 range |
 | Pneumonic plague | 2.4 | 0.58 | [Majumder et al., 2017 Madagascar outbreak](https://pmc.ncbi.nlm.nih.gov/articles/PMC6224036/) |
+| Pertussis (whooping cough) | 12.0 | 0.92 | [Anderson & May, classical 12-17 estimate range](https://doi.org/10.1126/science.7063839); 12 is the lower-end illustrative value |
+| Chickenpox (varicella) | 5.67 | 0.82 | [Lee et al., South Korea estimate](https://pmc.ncbi.nlm.nih.gov/articles/PMC8475589/) |
+| Polio | 1.62 | 0.38 | [Brouwer et al., 2013-14 silent Israel outbreak estimate](https://pmc.ncbi.nlm.nih.gov/articles/PMC6233100/); this outbreak-specific value is not universal |
 
 *The common-cold value is a generic illustrative proxy, not a measured disease-specific R0.*
+
+Disease health damage values are illustrative simulation parameters, not clinical outcomes. Each value is an annual reference amount and is prorated by `time_step_days / 365.25`, so changing the time step does not multiply the annual damage. Disease damage is captured before immune repair for that step, including infections that resolve during the step. Hospital admission requires an active infection and health at or below `hospitalization_health_threshold` (default `25`); while hospitalized, disease damage is reduced by `hospital_disease_damage_reduction` (default `0.25`). Hospital stays end when immune repair clears all active infections. Immune repair proceeds at the same rate in and out of hospital.
+
+The simulation currently uses nearby contacts for every disease. It does not distinguish transmission routes such as polio's fecal-oral spread or model disease-specific infectious periods; R0-derived contact probabilities are therefore illustrative settings, not epidemiological forecasts.
 
 The custom disease builder lets users enter either a `0`-`1` per-contact probability or an R0 value (at least `1`); when R0 is selected, it calculates and saves the corresponding probability using the approximation above.
 
@@ -57,7 +64,7 @@ The custom disease builder lets users enter either a `0`-`1` per-contact probabi
 From the repository root:
 
 ```bash
-python -m unittest pythonFiles.tests.test_disease
+python -m unittest discover -s pythonFiles/tests
 ```
 
 ## Project structure
