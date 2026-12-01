@@ -563,7 +563,7 @@ class SimulationWindow:
         for radio in mode_frame.winfo_children():
             radio.configure(command=set_transmission_mode)
 
-        ttk.Label(frame, text="Health damage per turn").grid(
+        ttk.Label(frame, text="Health damage per year").grid(
             row=4, column=0, sticky="w", padx=(0, 10), pady=5
         )
         damage_entry = ttk.Entry(frame, textvariable=damage)
@@ -588,13 +588,13 @@ class SimulationWindow:
                     r0_value = float(r0.get())
                     disease_id = register_custom_disease(
                         name, pattern, r0_estimate=r0_value,
-                        health_damage_per_turn=damage_value,
+                        health_damage_per_year=damage_value,
                     )
                 else:
                     contag_value = contag.get()
                     disease_id = register_custom_disease(
                         name, pattern, contagiousness=contag_value,
-                        health_damage_per_turn=damage_value,
+                        health_damage_per_year=damage_value,
                     )
             except (ValueError, OSError) as error:
                 messagebox.showerror("Invalid disease", str(error), parent=dialog)
@@ -816,7 +816,10 @@ class SimulationWindow:
                         else d_info.get("contagiousness", 0.5)
                     ),
                     r0_estimate=d_info.get("r0_estimate"),
-                    health_damage_per_turn=d_info.get("health_damage_per_turn", 1.0),
+                    health_damage_per_year=d_info.get(
+                        "health_damage_per_year",
+                        d_info.get("health_damage_per_turn", 1.0),
+                    ),
                 )
 
         # Pass the config dictionary to World if supported by your constructor

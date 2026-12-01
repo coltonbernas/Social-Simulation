@@ -502,13 +502,15 @@ class Population:
         self._process_marriages(world_obj)
         self._process_births(world_obj)
         process_migration(self, world_obj)
-        process_disease_turn(self.agents, world_obj, neighbors=current_sightings)
+        disease_damage = process_disease_turn(
+            self.agents, world_obj, neighbors=current_sightings
+        )
         for agent in list(self.agents):
             if agent.health <= 0:
                 self._remove_agent(agent, world_obj, "zero health")
                 continue
             agent.earn_income(world_obj)
-            agent.update_health(world_obj)
+            agent.update_health(world_obj, disease_damage.get(agent.id, 0.0))
             if agent.health <= 0:
                 self._remove_agent(agent, world_obj, "zero health")
             else:
@@ -677,14 +679,16 @@ class Population:
             agent.hospital_visit_event["death_turn"] = world_obj.turnNo + 1
             agent.hospital_visit_event = None
         shared_occupants = world_obj.school_occupants.get(location)
-        if shared_occupants is None:
-            shared_occupants = world_obj.grocery_occupants.get(location)
-        if shared_occupants is None:
+        if location in world_obj.hospitals:
             shared_occupants = world_obj.hospital_occupants.get(location)
+        elif shared_occupants is None:
+            shared_occupants = world_obj.grocery_occupants.get(location)
         if shared_occupants is None:
             shared_occupants = world_obj.houses.get(location)
         if shared_occupants is not None:
             shared_occupants.discard(agent.id)
+            if location in world_obj.hospitals:
+                world_obj.workplace_occupants[location].discard(agent.id)
             if world_obj.agent_grid[agent.pos_x][agent.pos_y] == agent.id:
                 world_obj.agent_grid[agent.pos_x][agent.pos_y] = (
                     next(iter(shared_occupants)) if shared_occupants else 0

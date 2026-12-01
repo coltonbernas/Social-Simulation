@@ -548,7 +548,7 @@ class ConfigDialog(tk.Toplevel):
         update_probability()
         update_mode()
 
-        ttk.Label(frame, text="Health damage per turn:").grid(row=6, column=0, sticky="w", pady=5)
+        ttk.Label(frame, text="Health damage per year:").grid(row=6, column=0, sticky="w", pady=5)
         damage_var = tk.StringVar(value="2")
         ttk.Entry(frame, textvariable=damage_var).grid(row=6, column=1, sticky="ew", pady=5)
 
@@ -587,7 +587,7 @@ class ConfigDialog(tk.Toplevel):
                     pattern,
                     contagiousness=contag if r0_estimate is None else None,
                     r0_estimate=r0_estimate,
-                    health_damage_per_turn=health_damage,
+                    health_damage_per_year=health_damage,
                 )
             except (ValueError, OSError) as error:
                 messagebox.showerror("Error", str(error))
@@ -600,7 +600,7 @@ class ConfigDialog(tk.Toplevel):
                 "name": name,
                 "pattern": pattern,
                 "contagiousness": contag,
-                "health_damage_per_turn": health_damage,
+                "health_damage_per_year": health_damage,
             }
             if r0_estimate is not None:
                 disease_data["r0_estimate"] = r0_estimate

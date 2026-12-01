@@ -153,7 +153,10 @@ class World:
                         else d_info.get("contagiousness", 0.5)
                     ),
                     r0_estimate=d_info.get("r0_estimate"),
-                    health_damage_per_turn=d_info.get("health_damage_per_turn", 1.0),
+                    health_damage_per_year=d_info.get(
+                        "health_damage_per_year",
+                        d_info.get("health_damage_per_turn", 1.0),
+                    ),
                 )
             # Re-initialize vaccine progress to include new diseases
             self.vaccine_progress = {d_id: 0.0 for d_id in DISEASES}

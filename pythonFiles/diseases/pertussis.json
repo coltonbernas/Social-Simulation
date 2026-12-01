@@ -1,0 +1,7 @@
+{
+    "name": "Pertussis",
+    "pattern": "101010101001",
+    "r0_estimate": 12.0,
+    "contagiousness": 0.9166666667,
+    "health_damage_per_year": 4
+}

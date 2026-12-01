@@ -33,13 +33,13 @@ except ImportError:
 
 try:
     from .disease import (
-        disease_health_damage, random_immune_system, disease_name,
-        validate_immune_system,
+        disease_health_damage, needs_hospitalization, random_immune_system,
+        disease_name, validate_immune_system,
     )
 except ImportError:
     from disease import (
-        disease_health_damage, random_immune_system, disease_name,
-        validate_immune_system,
+        disease_health_damage, needs_hospitalization, random_immune_system,
+        disease_name, validate_immune_system,
     )
 
 
@@ -349,12 +349,13 @@ class Agent:
         if self.health < previous_health:
             self.last_health_damage_cause = cause
 
-    def update_health(self, world_obj=None):
+    def update_health(self, world_obj=None, illness_damage=None):
         """Apply hunger, starvation, health recovery, and stressful-event effects."""
         hunger_drain = self._get_cfg_val(world_obj, "Grocery & Needs", "hunger_drain_per_step", hunger_drain_per_step)
         self.hunger = max(0, self.hunger - hunger_drain)
 
-        illness_damage = disease_health_damage(self, world_obj)
+        if illness_damage is None:
+            illness_damage = disease_health_damage(self, world_obj)
         if illness_damage:
             self.damage_health(illness_damage, "disease", world_obj)
 
@@ -575,6 +576,7 @@ class Agent:
         """Keep an agent hospitalized until immune repair clears every infection."""
         if self.hospitalized_at is None:
             return False
+        hospital_location = self.hospitalized_at
         self.hospital_stay_turns += 1
         if self.diseases or self.pending_diseases:
             return False
@@ -591,11 +593,18 @@ class Agent:
             self.hospital_visit_event = None
         self.hospitalized_at = None
         self.hospital_stay_turns = 0
-        occupants = world_obj.workplace_occupants.get((self.pos_x, self.pos_y))
-        if occupants is None:
-            occupants = world_obj.hospital_occupants.get((self.pos_x, self.pos_y))
+        hospital_occupants = world_obj.hospital_occupants.get(hospital_location)
+        if hospital_occupants is not None:
+            hospital_occupants.discard(self.id)
+            workplace_occupants = world_obj.workplace_occupants.get(hospital_location)
+            if workplace_occupants is not None:
+                workplace_occupants.discard(self.id)
+            occupants = hospital_occupants
+        else:
+            occupants = world_obj.workplace_occupants.get(hospital_location)
+            if occupants is not None:
+                occupants.discard(self.id)
         if occupants is not None:
-            occupants.discard(self.id)
             if world_obj.agent_grid[self.pos_x][self.pos_y] == self.id:
                 world_obj.agent_grid[self.pos_x][self.pos_y] = next(iter(occupants), 0)
         simulation_log(world_obj, "Agent {} completed hospital treatment and recovered from {}.".format(
@@ -682,7 +691,7 @@ class Agent:
                 return None
 
         hospital_target = None
-        if self.diseases:
+        if needs_hospitalization(self, world_obj):
             hospital_target = min(
                 (location for location in world_obj.buildings_of_type(5)
                  if world_obj.hospital_has_patient_capacity(location)),
@@ -889,17 +898,19 @@ class Agent:
             return other_agent_id
 
         old_position = (self.pos_x, self.pos_y)
-        old_shared_occupants = world_obj.workplace_occupants.get(old_position)
+        old_shared_occupants = world_obj.hospital_occupants.get(old_position)
+        if old_shared_occupants is None:
+            old_shared_occupants = world_obj.workplace_occupants.get(old_position)
         if old_shared_occupants is None:
             old_shared_occupants = world_obj.school_occupants.get(old_position)
         if old_shared_occupants is None:
             old_shared_occupants = world_obj.grocery_occupants.get(old_position)
         if old_shared_occupants is None:
-            old_shared_occupants = world_obj.hospital_occupants.get(old_position)
-        if old_shared_occupants is None:
             old_shared_occupants = world_obj.houses.get(old_position)
         if old_shared_occupants is not None:
             old_shared_occupants.discard(self.id)
+            if old_position in world_obj.hospitals:
+                world_obj.workplace_occupants[old_position].discard(self.id)
             if world_obj.agent_grid[self.pos_x][self.pos_y] == self.id:
                 world_obj.agent_grid[self.pos_x][self.pos_y] = (
                     next(iter(old_shared_occupants)) if old_shared_occupants else 0
@@ -921,15 +932,17 @@ class Agent:
 
         building_location = (self.pos_x, self.pos_y)
         if world_obj.grid[self.pos_x][self.pos_y] in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
-            occupants = world_obj.workplace_occupants.get(building_location)
-            if occupants is None:
-                occupants = world_obj.school_occupants.get(building_location)
-            if occupants is None:
-                occupants = world_obj.grocery_occupants.get(building_location)
-            if occupants is None:
-                occupants = world_obj.hospital_occupants.get(building_location)
-            if occupants is None:
-                occupants = world_obj.houses.get(building_location)
+            if building_location in world_obj.hospitals:
+                occupants = world_obj.hospital_occupants[building_location]
+                world_obj.workplace_occupants[building_location].add(self.id)
+            else:
+                occupants = world_obj.workplace_occupants.get(building_location)
+                if occupants is None:
+                    occupants = world_obj.school_occupants.get(building_location)
+                if occupants is None:
+                    occupants = world_obj.grocery_occupants.get(building_location)
+                if occupants is None:
+                    occupants = world_obj.houses.get(building_location)
             occupants.add(self.id)
             if world_obj.agent_grid[self.pos_x][self.pos_y] == 0:
                 world_obj.agent_grid[self.pos_x][self.pos_y] = self.id
@@ -960,7 +973,7 @@ class Agent:
                     return None
                 self.buy_house(world_obj, building_location)
 
-        if (building_type == 5 and self.diseases
+        if (building_type == 5 and needs_hospitalization(self, world_obj)
                 and self.hospitalized_at is None
                 and world_obj.hospital_has_patient_capacity(building_location)):
             self.hospitalized_at = building_location
@@ -977,11 +990,20 @@ class Agent:
             world_obj.record_event("hospital_events", self.hospital_visit_event)
             if self.job == "Type 2 job":
                 self.returning_to_job = True
-            simulation_log(world_obj, "Agent {} entered the hospital with {}; immune repair is accelerated.".format(
-                self.id, ", ".join(
-                    disease_name(disease) for disease in sorted(self.diseases)
-                )
-            ))
+            reduction = self._get_cfg_val(
+                world_obj, "Health & Disease",
+                "hospital_disease_damage_reduction", 0.25,
+            )
+            simulation_log(
+                world_obj,
+                "Agent {} entered the hospital with {}; disease damage is reduced by {:.0f}%.".format(
+                    self.id,
+                    ", ".join(
+                        disease_name(disease) for disease in sorted(self.diseases)
+                    ),
+                    reduction * 100,
+                ),
+            )
 
     def start_school(self, world_obj, location):
         """Enroll the agent at a school; multiple agents may share its tile."""
