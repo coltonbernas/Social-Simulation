@@ -3,5 +3,5 @@
     "pattern": "110010111001",
     "r0_estimate": 2.2,
     "contagiousness": 0.55,
-    "health_damage_per_turn": 4
+    "health_damage_per_year": 4
 }

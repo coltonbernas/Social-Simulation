@@ -1,0 +1,7 @@
+{
+    "name": "Chickenpox",
+    "pattern": "1110001010110",
+    "r0_estimate": 5.67,
+    "contagiousness": 0.823633157,
+    "health_damage_per_year": 4
+}

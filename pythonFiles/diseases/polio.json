@@ -1,0 +1,7 @@
+{
+    "name": "Polio",
+    "pattern": "0101101010011",
+    "r0_estimate": 1.62,
+    "contagiousness": 0.3827160494,
+    "health_damage_per_year": 8
+}

@@ -1,3 +1,4 @@
+import math
 import random
 
 try:
@@ -408,6 +409,20 @@ class Population:
 
     def _update_vaccine_research(self, world_obj):
         """Advance vaccine research progress based on hospital workers' intelligence."""
+        config = getattr(world_obj, "config", {})
+        disease_config = (
+            config.get("Health & Disease", {})
+            if isinstance(config, dict) else {}
+        )
+        scaling_factor = disease_config.get("vaccine_research_rate", 0.0001)
+        if (isinstance(scaling_factor, bool)
+                or not isinstance(scaling_factor, (int, float))
+                or not math.isfinite(scaling_factor)
+                or scaling_factor < 0):
+            raise ValueError(
+                "Health & Disease vaccine_research_rate must be a finite non-negative number"
+            )
+
         hospital_workers = [
             a for a in self.agents 
             if a.job == "Hospital job" 
@@ -418,9 +433,6 @@ class Population:
             return
             
         total_intel = sum(a.intelligence for a in hospital_workers)
-        # Scaling factor to determine research speed
-        scaling_factor = 0.0001 
-        
         for d_id in world_obj.vaccine_progress:
             if d_id not in world_obj.available_vaccines:
                 world_obj.vaccine_progress[d_id] += total_intel * scaling_factor
@@ -454,7 +466,7 @@ class Population:
 
     def step_agents(self, world_obj):
         self._update_vaccine_research(world_obj)
-        activate_pending_infections(self.agents)
+        activate_pending_infections(self.agents, world_obj)
 
         # Age advances by the selected calendar interval; survival remains tied
         # to each agent's natural death age, which is measured in years.
@@ -502,13 +514,15 @@ class Population:
         self._process_marriages(world_obj)
         self._process_births(world_obj)
         process_migration(self, world_obj)
-        process_disease_turn(self.agents, world_obj, neighbors=current_sightings)
+        disease_damage = process_disease_turn(
+            self.agents, world_obj, neighbors=current_sightings
+        )
         for agent in list(self.agents):
             if agent.health <= 0:
                 self._remove_agent(agent, world_obj, "zero health")
                 continue
             agent.earn_income(world_obj)
-            agent.update_health(world_obj)
+            agent.update_health(world_obj, disease_damage.get(agent.id, 0.0))
             if agent.health <= 0:
                 self._remove_agent(agent, world_obj, "zero health")
             else:
@@ -677,14 +691,16 @@ class Population:
             agent.hospital_visit_event["death_turn"] = world_obj.turnNo + 1
             agent.hospital_visit_event = None
         shared_occupants = world_obj.school_occupants.get(location)
-        if shared_occupants is None:
-            shared_occupants = world_obj.grocery_occupants.get(location)
-        if shared_occupants is None:
+        if location in world_obj.hospitals:
             shared_occupants = world_obj.hospital_occupants.get(location)
+        elif shared_occupants is None:
+            shared_occupants = world_obj.grocery_occupants.get(location)
         if shared_occupants is None:
             shared_occupants = world_obj.houses.get(location)
         if shared_occupants is not None:
             shared_occupants.discard(agent.id)
+            if location in world_obj.hospitals:
+                world_obj.workplace_occupants[location].discard(agent.id)
             if world_obj.agent_grid[agent.pos_x][agent.pos_y] == agent.id:
                 world_obj.agent_grid[agent.pos_x][agent.pos_y] = (
                     next(iter(shared_occupants)) if shared_occupants else 0

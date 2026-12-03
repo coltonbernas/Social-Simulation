@@ -61,6 +61,40 @@ def suitable_opening(agent, world_obj, dest_id):
     )
 
 
+def _remove_building_occupant(world_obj, location, agent_id):
+    if location in world_obj.hospitals:
+        occupants = world_obj.hospital_occupants[location]
+        occupants.discard(agent_id)
+        world_obj.workplace_occupants[location].discard(agent_id)
+        return occupants
+    for registry in (
+            world_obj.workplace_occupants, world_obj.school_occupants,
+            world_obj.grocery_occupants, world_obj.hospital_occupants,
+            world_obj.houses):
+        if location in registry:
+            occupants = registry[location]
+            occupants.discard(agent_id)
+            return occupants
+    return None
+
+
+def _add_building_occupant(world_obj, location, agent_id):
+    if location in world_obj.hospitals:
+        occupants = world_obj.hospital_occupants[location]
+        occupants.add(agent_id)
+        world_obj.workplace_occupants[location].add(agent_id)
+        return occupants
+    for registry in (
+            world_obj.workplace_occupants, world_obj.school_occupants,
+            world_obj.grocery_occupants, world_obj.hospital_occupants,
+            world_obj.houses):
+        if location in registry:
+            occupants = registry[location]
+            occupants.add(agent_id)
+            return occupants
+    return None
+
+
 def move_agent(agent, world_obj, dest_id, cost, refugee=False):
     """Begin a migration; the agent walks to a destination over adjacent tiles."""
     if agent.migration_target_region is not None:
@@ -84,14 +118,7 @@ def move_agent(agent, world_obj, dest_id, cost, refugee=False):
                             "dangerous journey as a refugee", world_obj)
 
     old = (agent.pos_x, agent.pos_y)
-    occupants = None
-    for registry in (world_obj.workplace_occupants, world_obj.school_occupants, world_obj.grocery_occupants,
-                     world_obj.hospital_occupants, world_obj.houses):
-        if old in registry:
-            occupants = registry[old]
-            break
-    if occupants is not None:
-        occupants.discard(agent.id)
+    occupants = _remove_building_occupant(world_obj, old, agent.id)
     if world_obj.agent_grid[old[0]][old[1]] == agent.id:
         world_obj.agent_grid[old[0]][old[1]] = next(iter(occupants), 0) if occupants else 0
 
@@ -127,15 +154,7 @@ def move_agent(agent, world_obj, dest_id, cost, refugee=False):
 def _move_one_tile(agent, world_obj, destination):
     """Update position and shared-cell occupancy for one legal adjacent step."""
     old = (agent.pos_x, agent.pos_y)
-    old_occupants = None
-    for registry in (world_obj.workplace_occupants, world_obj.school_occupants,
-                     world_obj.grocery_occupants, world_obj.hospital_occupants,
-                     world_obj.houses):
-        if old in registry:
-            old_occupants = registry[old]
-            break
-    if old_occupants is not None:
-        old_occupants.discard(agent.id)
+    old_occupants = _remove_building_occupant(world_obj, old, agent.id)
     if world_obj.agent_grid[old[0]][old[1]] == agent.id:
         world_obj.agent_grid[old[0]][old[1]] = (
             next(iter(old_occupants), 0) if old_occupants else 0
@@ -145,19 +164,7 @@ def _move_one_tile(agent, world_obj, destination):
     agent.previous_position = old
     agent.visited_positions.add(destination)
     agent.position_visits[destination] = agent.position_visits.get(destination, 0) + 1
-    location = destination
-    if location in world_obj.workplace_occupants:
-        occupants = world_obj.workplace_occupants[location]
-    elif location in world_obj.school_occupants:
-        occupants = world_obj.school_occupants[location]
-    elif location in world_obj.grocery_occupants:
-        occupants = world_obj.grocery_occupants[location]
-    elif location in world_obj.hospital_occupants:
-        occupants = world_obj.hospital_occupants[location]
-    elif location in world_obj.houses:
-        occupants = world_obj.houses[location]
-    else:
-        occupants = None
+    occupants = _add_building_occupant(world_obj, destination, agent.id)
     if occupants is None:
         world_obj.agent_grid[destination[0]][destination[1]] = agent.id
     else:

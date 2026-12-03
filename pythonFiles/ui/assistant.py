@@ -79,6 +79,23 @@ PARAMS = (
       "disease chance per turn", "spontaneous disease"),
      "prob", "live", 0.001,
      "Chance a healthy agent is exposed to a disease they are not already immune to."),
+    ("Health & Disease", "hospitalization_health_threshold",
+     ("hospitalization threshold", "hospital health threshold",
+      "hospital admission threshold"),
+     "int", "live", 1,
+     "Health level at or below which an infected agent can seek hospital admission."),
+    ("Health & Disease", "hospital_disease_damage_reduction",
+     ("hospital disease damage reduction", "hospital treatment reduction"),
+     "prob", "live", 0.01,
+     "Fraction of active disease health damage prevented during a hospital stay."),
+    ("Health & Disease", "vaccine_distrust_threshold",
+     ("vaccine distrust threshold", "vaccine acceptance threshold"),
+     "prob", "live", 0.01,
+     "Agents with distrust above this value refuse available vaccines."),
+    ("Health & Disease", "vaccine_research_rate",
+     ("vaccine research rate", "vaccine research speed"),
+     "float", "live", 0.0001,
+     "Research progress added per hospital worker intelligence point, per turn, for each vaccine."),
     ("Economy & Jobs", "type_1_income_per_year",
      ("type 1 income", "type 1 wage", "type 1 salary", "low wage", "workplace 1 pay"),
      "money", "live", 1000, "Annual pay for a type 1 job, before the time step, regional wage, and tax."),
@@ -252,13 +269,17 @@ def _disease_source(event):
 
 
 MECHANICS = (
-    "Diseases are measles, common cold, influenza, COVID-19, and pneumonic plague. "
+    "The disease profiles include measles, common cold, influenza, COVID-19, pneumonic plague, "
+    "pertussis, chickenpox, and polio. "
     "Each agent has a 50-bit immune system, and children inherit a mix of their parents' systems. "
     "Contact can expose a neighbor who is not immune; the illness starts on the next turn. "
     "Community case chance can expose a healthy agent at random. "
-    "Each turn repairs one mismatched immune bit, or two while the agent is in hospital. "
+    "After a two-day delay, immune repair proceeds at half a bit per day both in and out of hospital. "
+    "Hospital admission requires an active infection and health at or below the configured threshold; "
+    "hospital care reduces disease damage but does not accelerate immune repair. "
     "The agent leaves hospital when no infection or pending exposure remains. "
-    "Each active disease directly damages health by its configured amount per turn; disease does not add to hunger drain. "
+    "Each active disease directly damages health by its configured annual amount, prorated to the time step; "
+    "disease does not add to hunger drain. "
     "The disease controls can expose one living agent who is not immune. "
     "Jobs are type 1 through 5, grocery stores, and hospitals. Pay is an annual salary "
     "scaled by the length of the turn and the region wage, then reduced by that region's income tax. "
@@ -752,7 +773,7 @@ class SimulationGuide:
             return None, "{} has to be greater than 0.".format(spec["label"].capitalize())
         if kind == "float" and number < 0:
             return None, "{} can't be negative.".format(spec["label"].capitalize())
-        if kind == "count" and number < 0:
+        if kind in ("count", "int") and number < 0:
             return None, "{} can't be negative.".format(spec["label"].capitalize())
         if kind == "money" and number < 0:
             return None, "{} can't be negative.".format(spec["label"].capitalize())
@@ -767,6 +788,8 @@ class SimulationGuide:
         if kind == "int" and spec["path"][-1] in ("health_min", "health_max", "starting_health_min"):
             if not 0 <= number <= 100:
                 return None, "Keep health settings between 0 and 100."
+        if spec["path"][-1] == "hospitalization_health_threshold" and number > 100:
+            return None, "Keep the hospitalization health threshold between 0 and 100."
         return number, None
 
     def _parse_change(self, norm):
@@ -866,14 +889,15 @@ class SimulationGuide:
         if re.search(r"\b(hospital stay|hospital duration|time in hospital)\b", name):
             return (
                 "A hospital stay isn't a fixed number of turns. "
-                "The agent stays until immune repair clears every infection, "
-                "and the hospital repairs two immune bits a turn instead of one."
+                "The agent stays until immune repair clears every infection. "
+                "Hospitals reduce disease health damage by the configured percentage, "
+                "but do not accelerate immune repair."
             )
         if re.search(r"\b(disease transmission|transmission rate|disease impact|disease damage|disease health impact)\b", name):
             return (
-                "Transmission and disease damage aren't separate settings anymore. "
-                "Each disease has its own contagiousness. "
-                "The setting you can change is community case chance."
+                "Each disease has its own per-contact contagiousness and annual health damage. "
+                "Annual damage is prorated to the simulation time step, and hospital care "
+                "reduces it by the configured amount. Community case chance is a separate setting."
             )
         if re.search(r"\bincome per turn\b|\bper turn income\b", name):
             return "Pay is an annual salary now. Try “set type 1 income to 40000”."
@@ -1102,7 +1126,7 @@ class SimulationGuide:
             chance = self._get(("Health & Disease", "community_case_chance_per_turn"))
             return (
                 "The clearest pressure is disease: {} people are sick. "
-                "Community cases appear with chance {} per turn, and a hospital speeds immune repair."
+                "Community cases appear with chance {} per turn, and hospital care reduces disease damage."
             ).format(stats["sick"], _fmt(chance))
         if stats["hungry"] >= max(2, stats["n"] // 4):
             cost = self._get(("Grocery & Needs", "grocery_food_cost"))
@@ -1146,13 +1170,26 @@ class SimulationGuide:
             listed = ", ".join("{} from {}".format(count, cause) for cause, count in causes.items())
             lines.append("Recent deaths: {}.".format(listed))
         known = ", ".join(disease.name for disease in DISEASES.values())
+        hospitalization_threshold = self._get(
+            ("Health & Disease", "hospitalization_health_threshold")
+        )
+        if hospitalization_threshold is None:
+            hospitalization_threshold = 25
+        hospital_damage_reduction = self._get(
+            ("Health & Disease", "hospital_disease_damage_reduction")
+        )
+        if hospital_damage_reduction is None:
+            hospital_damage_reduction = 0.25
         lines.append(
             "The diseases are {}. Each agent has an immune system that children inherit. "
-            "Exposure starts the illness next turn. One immune bit is repaired each turn, or two in hospital, "
-            "and the agent stays until every infection is gone. "
-            "Hunger drops by {} each turn. Active diseases directly reduce health by their configured damage, and food restores {} health. "
+            "Exposure starts the illness next turn. Immune repair runs at half a bit per day after a two-day delay, "
+            "at the same rate inside and outside hospital. Admission needs active infection and health at or below {}. "
+            "Hospitals reduce disease damage by {:.0f}% and keep patients until infection is cleared. "
+            "Hunger drops by {} each turn. Annual disease damage is prorated to the time step, and food restores {} health. "
             "Community cases appear with chance {}.".format(
                 known,
+                _fmt(hospitalization_threshold),
+                hospital_damage_reduction * 100,
                 _fmt(self._get(("Grocery & Needs", "hunger_drain_per_step"))),
                 _fmt(self._get(("Grocery & Needs", "grocery_food_health_restore"))),
                 _fmt(self._get(("Health & Disease", "community_case_chance_per_turn"))),
@@ -1389,7 +1426,7 @@ class SimulationGuide:
             ) or "an illness"
             if event.get("outcome") == "cured":
                 return "Agent {} left the hospital recovered from {}.".format(agent, diseases)
-            return "Agent {} was admitted to hospital with {}; immune repair is accelerated.".format(
+            return "Agent {} was admitted to hospital with {}; disease damage is reduced during the stay.".format(
                 agent, diseases)
         if name == "house_events":
             action = event.get("event")

@@ -84,6 +84,17 @@ def agent_status(agent):
         return "Employed"
     return "Unemployed"
 
+
+def agent_group_status(agents):
+    """Show the highest-priority status among agents sharing one map cell."""
+    priority = (
+        "Hospitalized", "Sick", "Hungry", "In school", "Employed",
+        "Unemployed",
+    )
+    statuses = {agent_status(agent) for agent in agents}
+    return next(status for status in priority if status in statuses)
+
+
 class SimulationWindow:
     def __init__(self, root):
         self.root = root
@@ -563,7 +574,7 @@ class SimulationWindow:
         for radio in mode_frame.winfo_children():
             radio.configure(command=set_transmission_mode)
 
-        ttk.Label(frame, text="Health damage per turn").grid(
+        ttk.Label(frame, text="Health damage per year").grid(
             row=4, column=0, sticky="w", padx=(0, 10), pady=5
         )
         damage_entry = ttk.Entry(frame, textvariable=damage)
@@ -588,13 +599,13 @@ class SimulationWindow:
                     r0_value = float(r0.get())
                     disease_id = register_custom_disease(
                         name, pattern, r0_estimate=r0_value,
-                        health_damage_per_turn=damage_value,
+                        health_damage_per_year=damage_value,
                     )
                 else:
                     contag_value = contag.get()
                     disease_id = register_custom_disease(
                         name, pattern, contagiousness=contag_value,
-                        health_damage_per_turn=damage_value,
+                        health_damage_per_year=damage_value,
                     )
             except (ValueError, OSError) as error:
                 messagebox.showerror("Invalid disease", str(error), parent=dialog)
@@ -816,7 +827,10 @@ class SimulationWindow:
                         else d_info.get("contagiousness", 0.5)
                     ),
                     r0_estimate=d_info.get("r0_estimate"),
-                    health_damage_per_turn=d_info.get("health_damage_per_turn", 1.0),
+                    health_damage_per_year=d_info.get(
+                        "health_damage_per_year",
+                        d_info.get("health_damage_per_turn", 1.0),
+                    ),
                 )
 
         # Pass the config dictionary to World if supported by your constructor
@@ -1558,7 +1572,7 @@ class SimulationWindow:
                                    cx + radius * 2.2, cy + radius * 2.2,
                                    outline=ACCENT, width=2, dash=(3, 3))
             canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
-                               fill=STATUS_COLORS[agent_status(group[0])],
+                               fill=STATUS_COLORS[agent_group_status(group)],
                                outline="#ffffff" if is_selected else BG, width=2)
             if len(group) > 1:
                 canvas.create_text(cx + radius, cy - radius, text=str(len(group)),
