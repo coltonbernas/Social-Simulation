@@ -3,6 +3,9 @@
         "rows": 50,
         "cols": 50
     },
+    "Movement": {
+        "steps_per_turn": 3
+    },
     "Building Counts": {
         "type_1_workplace": 100,
         "type_2_workplace": 30,

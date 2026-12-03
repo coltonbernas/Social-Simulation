@@ -1,3 +1,4 @@
+import heapq
 import random
 
 try:
@@ -282,6 +283,47 @@ class Agent:
                 if world_obj.grid[nx][ny] != 0:
                     return False
         return True
+
+    def _next_path_step(self, world_obj, target, rows, cols):
+        """Return the first step on a shortest route to a target, if one exists."""
+        start = (self.pos_x, self.pos_y)
+        if target == start:
+            return None
+
+        def heuristic(position):
+            return abs(position[0] - target[0]) + abs(position[1] - target[1])
+
+        frontier = [(heuristic(start), 0, start)]
+        came_from = {start: None}
+        costs = {start: 0}
+        while frontier:
+            _priority, cost, current = heapq.heappop(frontier)
+            if current == target:
+                step = current
+                while came_from[step] != start:
+                    step = came_from[step]
+                return step
+            if cost != costs[current]:
+                continue
+
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                neighbor = (current[0] + dx, current[1] + dy)
+                if not (0 <= neighbor[0] < rows and 0 <= neighbor[1] < cols):
+                    continue
+                building = world_obj.grid[neighbor[0]][neighbor[1]] in range(1, 13)
+                occupant = world_obj.agent_grid[neighbor[0]][neighbor[1]]
+                if (occupant not in (0, self.id) and not building
+                        and neighbor != target):
+                    continue
+                new_cost = cost + 1
+                if new_cost >= costs.get(neighbor, float("inf")):
+                    continue
+                costs[neighbor] = new_cost
+                came_from[neighbor] = current
+                heapq.heappush(
+                    frontier, (new_cost + heuristic(neighbor), new_cost, neighbor)
+                )
+        return None
 
     def scan_surroundings(self, world_obj, rows, cols):
         visible_buildings = []
@@ -603,13 +645,19 @@ class Agent:
         ))
         return True
 
-    def move(self, world_obj, rows=None, cols=None):
+    def move(self, world_obj, rows=None, cols=None, _steps_remaining=None):
         """Move the agent toward active goals while dynamically respecting current world dimensions."""
         # Dynamically pull grid dimensions from world_obj if not explicitly passed
         if rows is None:
             rows = getattr(world_obj, "rows", grid_rows)
         if cols is None:
             cols = getattr(world_obj, "cols", grid_cols)
+        if _steps_remaining is None:
+            default_steps = max(1, (max(rows, cols) + 19) // 20)
+            configured_steps = world_obj._setting(
+                "Movement", "steps_per_turn", default_steps
+            )
+            _steps_remaining = max(1, int(configured_steps))
 
         # Migration advances one neighboring tile at a time in process_migration.
         if self.migration_target_region is not None:
@@ -787,13 +835,13 @@ class Agent:
 
         preferred_moves = []
         if target_x is not None:
-            step_x = 1 if target_x > self.pos_x else (-1 if target_x < self.pos_x else 0)
-            step_y = 1 if target_y > self.pos_y else (-1 if target_y < self.pos_y else 0)
-
-            if step_x != 0 and step_y != 0:
-                preferred_moves = [(step_x, 0), (0, step_y)]
-            else:
-                preferred_moves = [(step_x, step_y)]
+            next_step = self._next_path_step(
+                world_obj, (target_x, target_y), rows, cols
+            )
+            if next_step is not None:
+                preferred_moves = [
+                    (next_step[0] - self.pos_x, next_step[1] - self.pos_y)
+                ]
 
         possible_moves = [(-1, 0), (1, 0), (0, -1), (0, 1)]
         unexplored_moves = []
@@ -982,6 +1030,11 @@ class Agent:
                     disease_name(disease) for disease in sorted(self.diseases)
                 )
             ))
+
+        if _steps_remaining > 1:
+            return self.move(
+                world_obj, rows, cols, _steps_remaining - 1
+            )
 
     def start_school(self, world_obj, location):
         """Enroll the agent at a school; multiple agents may share its tile."""

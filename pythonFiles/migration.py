@@ -37,6 +37,30 @@ def connections_who_moved(agent, by_id):
     return sum(1 for other in ids if other in by_id and by_id[other].has_migrated)
 
 
+def suitable_opening(agent, world_obj, dest_id):
+    """Find a vacant destination job this agent is qualified to win."""
+    health_min = world_obj._setting("Agent & Population", "health_min", 0)
+    health_max = world_obj._setting("Agent & Population", "health_max", 100)
+    health_range = health_max - health_min
+    intelligence_score = max(0, min(100, (agent.intelligence - 40) * 100 / 105))
+    health_score = (
+        (agent.health - health_min) * 100 / health_range if health_range else 100
+    )
+    weights = {"intelligence": 1.2, "willpower": 1.0,
+               "mental_health": 0.8, "health": 0.8}
+    score = (
+        intelligence_score * weights["intelligence"]
+        + agent.willpower * weights["willpower"]
+        + agent.mental_health * weights["mental_health"]
+        + health_score * weights["health"]
+    ) / sum(weights.values())
+    return any(
+        agent.can_apply_for_type(world_obj.grid[row][col], world_obj)
+        and score >= world_obj.job_application_threshold(world_obj.grid[row][col])
+        for row, col in world_obj.open_jobs_in_region(dest_id)
+    )
+
+
 def move_agent(agent, world_obj, dest_id, cost, refugee=False):
     """Begin a migration; the agent walks to a destination over adjacent tiles."""
     if agent.migration_target_region is not None:
@@ -146,14 +170,20 @@ def _move_one_tile(agent, world_obj, destination):
 
 
 def _advance_migrations(population, world_obj):
-    """Advance each active migrant by one orthogonal tile and finish arrivals."""
+    """Advance active migrants by their configured steps and finish arrivals."""
     building_types = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+    default_steps = max(1, (max(world_obj.rows, world_obj.cols) + 19) // 20)
+    movement_steps = max(1, int(world_obj._setting(
+        "Movement", "steps_per_turn", default_steps
+    )))
     for agent in list(population.agents):
         target = agent.migration_target_position
         if target is None or agent.hospitalized_at is not None:
             continue
-        current = (agent.pos_x, agent.pos_y)
-        if current != target:
+        for _ in range(movement_steps):
+            current = (agent.pos_x, agent.pos_y)
+            if current == target:
+                break
             candidates = []
             for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
                 row, col = current[0] + dx, current[1] + dy
@@ -165,7 +195,7 @@ def _advance_migrations(population, world_obj):
                 distance = abs(target[0] - row) + abs(target[1] - col)
                 candidates.append((distance, (row, col)))
             if not candidates:
-                continue
+                break
             best_distance = min(distance for distance, _position in candidates)
             next_position = random.choice([
                 position for distance, position in candidates
@@ -220,7 +250,6 @@ def process_migration(population, world_obj):
     connection_bonus = setting(world_obj, "connection_bonus", 0.10)
     gap_threshold = setting(world_obj, "gap_threshold", 0.10)
     gap_bonus = setting(world_obj, "gap_bonus", 0.5)
-    cushion = setting(world_obj, "savings_cushion", 2.0)
     rich_line = setting(world_obj, "rich_wealth_threshold", 3000)
     crowding_push = setting(world_obj, "crowding_push", 0.15)
     tension_push = setting(world_obj, "tension_push", 0.3)
@@ -251,11 +280,14 @@ def process_migration(population, world_obj):
         others = [r for r in world_obj.regions if r["id"] != agent.region]
         moved = False
 
-        # Normal move: must afford the entry cost (with savings) and a job must be open there.
+        # Normal moves require an attainable job and a food reserve after travel.
         options = []
         for dest in others:
             cost = entry_cost(world_obj, dest)
-            if agent.wealth < cost * cushion or dest["open_jobs"] <= 0:
+            food_reserve = 2 * world_obj.food_cost(dest["id"], agent)
+            if (agent.wealth - cost < food_reserve
+                    or dest["open_jobs"] <= 0
+                    or not suitable_opening(agent, world_obj, dest["id"])):
                 continue
             options.append((dest, cost))
         if options:
@@ -276,9 +308,14 @@ def process_migration(population, world_obj):
             continue
 
         # Refugee move: poor and jobless, cheap but risky, heads for the best region.
-        if agent.job is None and refugee_cost <= agent.wealth < refugee_limit:
+        if (agent.job is None
+                and refugee_cost <= agent.wealth < refugee_limit
+                and agent.wealth - refugee_cost
+                >= 2 * world_obj.food_cost(agent.region, agent)):
             dest = max(others, key=region_score)
             gap = region_score(dest) / home_score - 1
-            if gap >= gap_threshold and random.random() < refugee_chance * (1 + gap):
+            if (gap >= gap_threshold
+                    and suitable_opening(agent, world_obj, dest["id"])
+                    and random.random() < refugee_chance * (1 + gap)):
                 move_agent(agent, world_obj, dest["id"], refugee_cost, refugee=True)
 
